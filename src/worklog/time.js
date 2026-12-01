@@ -60,8 +60,32 @@ export function schedulePunches(schedule) {
   return lunchStart === lunchEnd ? [start, end] : [start, lunchStart, lunchEnd, end];
 }
 
+// Batidas de fim calculadas a partir dos inícios e das horas do dia (`minutes`). Os blocos antes de
+// `fromPair` ficam como estão; as horas que faltam são divididas por igual entre os demais, em
+// blocos de 15 min, com a sobra nos primeiros. Bloco sem início válido não muda; fim máximo 23:45.
+export function computePunchEnds(punches, minutes, fromPair = 0) {
+  const out = [...punches];
+  const valid = (p) => typeof p === 'string' && HHMM_RE.test(p);
+  const pairs = Math.floor(out.length / 2);
+  let kept = 0;
+  for (let k = 0; k < Math.min(fromPair, pairs); k++) {
+    const [a, b] = [out[2 * k], out[2 * k + 1]];
+    if (valid(a) && valid(b) && hhmmToMin(b) > hhmmToMin(a)) kept += hhmmToMin(b) - hhmmToMin(a);
+  }
+  const todo = [];
+  for (let k = Math.max(fromPair, 0); k < pairs; k++) if (valid(out[2 * k])) todo.push(k);
+  if (!todo.length) return out;
+  const units = Math.max(0, Math.floor((minutes - kept) / STEP));
+  const each = Math.floor(units / todo.length);
+  todo.forEach((k, i) => {
+    const dur = (each + (i < units % todo.length ? 1 : 0)) * STEP;
+    out[2 * k + 1] = minToHhmm(Math.min(hhmmToMin(out[2 * k]) + dur, 23 * 60 + 45));
+  });
+  return out;
+}
+
 // Problema nas batidas (texto para o usuário) ou null: de 2 a MAX_PUNCHES, em número par,
-// HH:MM em múltiplos de 15 min e sempre crescentes.
+// HH:MM em múltiplos de 15 min e crescentes (um par pode começar quando o anterior acaba).
 export function punchesError(punches) {
   if (!Array.isArray(punches) || punches.length < 2 || punches.length > MAX_PUNCHES || punches.length % 2) {
     return `Informe de 2 a ${MAX_PUNCHES} batidas, em pares (início e fim).`;
@@ -70,7 +94,10 @@ export function punchesError(punches) {
     const p = punches[i];
     if (typeof p !== 'string' || !HHMM_RE.test(p)) return `Batida ${i + 1} inválida (use HH:MM).`;
     if (hhmmToMin(p) % STEP) return `Batida ${i + 1} deve ser múltipla de 15 min (ex.: 07:00, 07:15).`;
-    if (i > 0 && hhmmToMin(p) <= hhmmToMin(punches[i - 1])) return `Batida ${i + 1} (${p}) deve ser depois da batida ${i} (${punches[i - 1]}).`;
+    // Dentro do par o fim vem depois do início; o par seguinte pode começar na hora em que o anterior acaba.
+    if (i > 0 && (i % 2 ? hhmmToMin(p) <= hhmmToMin(punches[i - 1]) : hhmmToMin(p) < hhmmToMin(punches[i - 1]))) {
+      return `Batida ${i + 1} (${p}) deve ser ${i % 2 ? 'depois da' : 'igual ou depois da'} batida ${i} (${punches[i - 1]}).`;
+    }
   }
   return null;
 }

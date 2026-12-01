@@ -1,6 +1,6 @@
 // Tela "Apontar horas": monta as horas por tarefa, gera a prévia das batidas no servidor,
 // permite editar comentários e grava os worklogs. Texto do Jira/IA entra só por textContent.
-import { parseDuration, formatDuration, splitTotal, businessDays, DEFAULT_SCHEDULE, schedulePunches, punchesError, hhmmToMin, minToHhmm } from '/lib/time.js';
+import { parseDuration, formatDuration, splitTotal, businessDays, DEFAULT_SCHEDULE, schedulePunches, punchesError, computePunchEnds, hhmmToMin, minToHhmm } from '/lib/time.js';
 import { setupAuto } from './auto.js';
 import { onlyWorkable, WORKABLE } from '/lib/taskFilter.js';
 import { splitByPercent, DEFAULT_PERCENT, PHASES } from '/lib/groupPlan.js';
@@ -58,41 +58,72 @@ function savedPunches(saved) {
 
 const punchInputs = () => [...$('punches').querySelectorAll('input')];
 const punchValues = () => punchInputs().map((i) => i.value);
+const dayMinutes = () => parseDuration($('dailyLimit').value);
 
-// Monta `count` campos, mantendo os valores que já existem; os novos seguem o último, de hora em hora.
-function renderPunches(count, values = punchValues()) {
+// Recalcula as batidas de fim a partir do par `fromPair` (os anteriores ficam como estão).
+function recalcEnds(fromPair = 0) {
+  const minutes = dayMinutes();
+  if (!minutes) return checkPunches();
+  computePunchEnds(punchValues(), minutes, fromPair).forEach((v, i) => { punchInputs()[i].value = v; });
+  checkPunches();
+}
+
+// Monta `count` campos, mantendo os valores que já existem. Um par novo começa 1h depois do
+// fim do anterior; com `recalc`, os fins são recalculados pelas horas por dia.
+function renderPunches(count, values = punchValues(), { recalc = true } = {}) {
   const vals = values.slice(0, count);
-  while (vals.length < count) {
-    const last = vals.length ? hhmmToMin(vals.at(-1) || '07:00') : 7 * 60 - 60;
-    vals.push(minToHhmm(Math.min(last + 60, 23 * 60 + 45)));
-  }
+  const firstNew = Math.floor(vals.length / 2);
+  while (vals.length < count) vals.push('');
   $('punches').replaceChildren(...vals.map((v, i) => {
     const input = document.createElement('input');
     Object.assign(input, { type: 'time', step: 900, value: v, id: `punch${i + 1}` });
-    input.addEventListener('change', checkPunches);
+    const pair = Math.floor(i / 2);
+    // Início mudado: recalcula a partir deste par. Fim mudado: mantém até este par e divide o resto.
+    input.addEventListener('change', () => recalcEnds(i % 2 ? pair + 1 : pair));
     const label = document.createElement('label');
     label.append(`Batida ${i + 1}${i % 2 ? ' (fim)' : ' (início)'}`, input);
     return label;
   }));
-  checkPunches();
+  if (!recalc) return checkPunches();
+  // Cada par novo começa 1h depois do fim (já recalculado) do par anterior; o 1º, às 07:00.
+  const minutes = dayMinutes();
+  const inputs = punchInputs();
+  for (let k = firstNew; k < count / 2; k++) {
+    // Os pares ainda sem início entram na divisão com um início provisório, para o fim do anterior
+    // já sair com a parte dele das horas.
+    if (k > 0 && minutes) computePunchEnds(punchValues().map((x, i) => (i >= 2 * k && i % 2 === 0 ? '00:00' : x)), minutes, 0).forEach((x, i) => { if (i < 2 * k) inputs[i].value = x; });
+    const prevEnd = k > 0 ? inputs[2 * k - 1].value : '';
+    inputs[2 * k].value = prevEnd ? minToHhmm(Math.min(hhmmToMin(prevEnd) + 60, 23 * 60 + 45)) : '07:00';
+  }
+  recalcEnds(0);
 }
 
+// Erro (bloqueia a prévia) ou aviso de que os blocos não somam as horas por dia (só informa).
 function checkPunches() {
-  const err = punchesError(punchValues());
-  $('punchWarn').textContent = err ?? '';
-  $('punchWarn').hidden = !err;
+  const values = punchValues();
+  const err = punchesError(values);
+  let text = err;
+  const minutes = dayMinutes();
+  if (!err && minutes) {
+    let sum = 0;
+    for (let i = 0; i + 1 < values.length; i += 2) sum += hhmmToMin(values[i + 1]) - hhmmToMin(values[i]);
+    if (sum !== minutes) text = `Os blocos somam ${formatDuration(sum)}; as horas por dia são ${formatDuration(minutes)}.`;
+  }
+  $('punchWarn').textContent = text ?? '';
+  $('punchWarn').hidden = !text;
   return err;
 }
 
 function loadSchedule() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') ?? {}; } catch { /* sem storage */ }
-  const punches = savedPunches(saved);
-  $('punchCount').value = String(punches.length);
-  renderPunches(punches.length, punches);
-  $('punchCount').addEventListener('change', () => renderPunches(Number($('punchCount').value)));
   const limit = Number.isInteger(saved.dailyLimit) && saved.dailyLimit >= 15 && saved.dailyLimit <= 1440 ? saved.dailyLimit : DEFAULT_SCHEDULE.dailyLimit;
   $('dailyLimit').value = formatDuration(limit);
+  const punches = savedPunches(saved);
+  $('punchCount').value = String(punches.length);
+  renderPunches(punches.length, punches, { recalc: false });
+  $('punchCount').addEventListener('change', () => renderPunches(Number($('punchCount').value)));
+  $('dailyLimit').addEventListener('change', () => recalcEnds(0));
   const [from, to] = thisWeek();
   $('from').value = from;
   $('to').value = to;
@@ -100,7 +131,7 @@ function loadSchedule() {
 
 function readSchedule() {
   const dailyLimit = parseDuration($('dailyLimit').value);
-  if (!dailyLimit) throw new Error('Limite por dia inválido (ex.: 8h).');
+  if (!dailyLimit) throw new Error('Horas por dia inválidas (ex.: 8h).');
   const err = checkPunches();
   if (err) throw new Error(err);
   const s = { punches: punchValues(), dailyLimit };
@@ -328,7 +359,7 @@ function updateSummary() {
   // Itens com "Dia do apontamento" (Dividir um total) seguem o próprio dia; os demais vão no período.
   const inPeriod = items.filter((i) => !i.startDate).reduce((s, i) => s + minutesOf(i), 0);
   let msg = '';
-  if (!limit) msg = 'Limite por dia inválido (ex.: 8h).';
+  if (!limit) msg = 'Horas por dia inválidas (ex.: 8h).';
   else if (!from || !to) msg = 'Informe o período (De e Até).';
   else if (to < from) msg = 'O fim do período é antes do início.';
   else if (inPeriod && !days) msg = 'O período não tem dias úteis.';

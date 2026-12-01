@@ -194,6 +194,27 @@ test('batidas: recusa número ímpar, fora de ordem, fora do HH:MM e fora dos 15
   assert.match(punchesError('07:00'), /pares/);
   assert.match(punchesError(['11:00', '07:00']), /Batida 2 \(07:00\) deve ser depois da batida 1 \(11:00\)/);
   assert.match(punchesError(['07:00', '07:00']), /Batida 2/);
+  assert.equal(punchesError(['07:00', '12:00', '12:00', '15:00']), null);
+  assert.match(punchesError(['07:00', '12:00', '11:45', '15:00']), /Batida 3 \(11:45\) deve ser igual ou depois da batida 2/);
   assert.match(punchesError(['07:00', '25:00']), /Batida 2 inválida/);
   assert.match(punchesError(['07:10', '11:00']), /Batida 1 .*15/);
+});
+
+import { computePunchEnds } from '../src/worklog/time.js';
+
+test('fins calculados: divide as horas por igual entre os blocos, sobra nos primeiros', () => {
+  assert.deepEqual(computePunchEnds(['07:00', ''], 480), ['07:00', '15:00']);
+  assert.deepEqual(computePunchEnds(['07:00', 'x', '12:00', ''], 480), ['07:00', '11:00', '12:00', '16:00']);
+  assert.deepEqual(computePunchEnds(['07:00', '', '10:00', '', '13:00', ''], 480), ['07:00', '09:45', '10:00', '12:45', '13:00', '15:30']);
+});
+
+test('fins calculados: mantém os blocos antes de fromPair e divide o resto', () => {
+  // Batida 2 mudada para 12:00: o 1º bloco fica com 5h e o 2º com as 3h que faltam.
+  assert.deepEqual(computePunchEnds(['07:00', '12:00', '12:00', '16:00'], 480, 1), ['07:00', '12:00', '12:00', '15:00']);
+  assert.deepEqual(computePunchEnds(['07:00', '12:00', '13:00', '16:00'], 480, 1), ['07:00', '12:00', '13:00', '16:00']);
+});
+
+test('fins calculados: não passa de 23:45 e ignora início vazio', () => {
+  assert.deepEqual(computePunchEnds(['20:00', ''], 480), ['20:00', '23:45']);
+  assert.deepEqual(computePunchEnds(['', '10:00'], 480), ['', '10:00']);
 });

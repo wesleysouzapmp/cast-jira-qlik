@@ -77,11 +77,11 @@
             <option value="6">6</option>
             <option value="8">8</option>
           </select></label>
-          <label>Limite por dia<input id="dailyLimit" placeholder="8h"></label>
+          <label title="Horas de trabalho no dia: as batidas de fim são calculadas por elas, e é o máximo apontado por dia">Horas por dia<input id="dailyLimit" placeholder="8h"></label>
         </div>
         <div class="grid-fields" id="punches" role="group" aria-label="Horários das batidas"></div>
         <p id="punchWarn" class="warn-text" aria-live="polite" hidden></p>
-        <p class="help">As batidas vão em pares: início e fim de cada bloco de trabalho (ex.: 07:00–11:00 e 12:00–16:00). Dias úteis de segunda a sexta. O que você já apontou no Jira no período é respeitado.</p>
+        <p class="help">As batidas vão em pares: início e fim de cada bloco de trabalho (ex.: 07:00–11:00 e 12:00–16:00). Informe os inícios; os fins são calculados pelas horas por dia e podem ser ajustados. Dias úteis de segunda a sexta. O que você já apontou no Jira no período é respeitado.</p>
       </section>
 
       <div id="errorBox" class="error" hidden></div>
