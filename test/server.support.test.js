@@ -25,17 +25,19 @@ async function setup(opts) {
 }
 
 const act = (text = 'o script SQL e o documento', action = 'Analisar') => ({ action, text });
-const body = (o = {}) => ({ name: 'Meu rascunho', public: false, activities: [act()], ...o });
+const sub = (o = {}) => ({ cat: 'CAT-105', size: 'M', activities: [act()], ...o });
+const body = (o = {}) => ({ name: 'Meu rascunho', public: false, subtasks: [sub()], ...o });
 const audits = (db) => db.prepare('SELECT action, detail FROM audit ORDER BY id').all().map((r) => [r.action, JSON.parse(r.detail)]);
 
 // ---------- rascunhos ----------
-test('GET templates: Padrão (rascunho) visível para todos, com atividades, canEdit e último usado', async () => {
+test('GET templates: Padrão (rascunho) visível para todos, com subtarefas, canEdit e último usado', async () => {
   const t = await setup();
   const r = await (await t.caio.json('GET', '/api/support/templates')).json();
   assert.equal(r.canEdit, false);
   assert.equal(r.lastUsedId, 'padrao');
   assert.deepEqual(r.templates.map((x) => [x.id, x.name, x.public, x.system, x.canEdit]), [['padrao', 'Padrão', true, true, false]]);
-  assert.deepEqual(r.templates[0].activities.map((a) => a.action), ['Analisar', 'Desenvolver']);
+  assert.deepEqual(r.templates[0].subtasks.map((x) => [x.cat, x.size, x.activities.map((a) => a.action)]), [[null, null, ['Analisar']], [null, null, ['Desenvolver']]]);
+  assert.equal(r.templates[0].activities, undefined);
   const admin = await (await t.json('GET', '/api/support/templates')).json();
   assert.equal(admin.canEdit, true);
   assert.equal(admin.templates[0].canEdit, true);
@@ -49,9 +51,15 @@ test('criar rascunho: só admin ou usuário habilitado; dono é quem cria; audit
   const { template } = await res.json();
   assert.equal(template.ownerName, 'Bia');
   assert.equal(template.canEdit, true);
-  assert.deepEqual(template.activities, [act()]);
+  assert.deepEqual(template.subtasks, [sub()]);
   assert.equal((await t.json('POST', '/api/support/templates', body({ name: 'Do admin', public: true }))).status, 200);
-  assert.deepEqual(audits(t.db).map(([a, d]) => [a, d.name, d.activities]), [['support.template.create', 'Meu rascunho', 1], ['support.template.create', 'Do admin', 1]]);
+  const two = body({ name: 'Duas', subtasks: [sub(), sub({ cat: 'CAT-166', size: 'P', activities: [act(), act('a carga nova do painel', 'Desenvolver')] })] });
+  const res2 = await t.json('POST', '/api/support/templates', two);
+  assert.equal(res2.status, 200);
+  assert.deepEqual((await res2.json()).template.subtasks, two.subtasks);
+  assert.deepEqual(audits(t.db).map(([a, d]) => [a, d.name, d.subtasks, d.activities]), [
+    ['support.template.create', 'Meu rascunho', 1, 1], ['support.template.create', 'Do admin', 1, 1], ['support.template.create', 'Duas', 2, 3],
+  ]);
 });
 
 test('visibilidade: privado só para o dono e o admin; público para todos', async () => {
@@ -91,10 +99,15 @@ test('validação do rascunho no servidor (400 com mensagem)', async () => {
   const cases = [
     [body({ name: '' }), /nome/i],
     [body({ name: 'x'.repeat(81) }), /80/],
-    [body({ activities: [] }), /60/],
-    [body({ activities: Array.from({ length: 61 }, () => act()) }), /60/],
-    [body({ activities: [act('o script', 'Dançar')] }), /ação/],
-    [body({ activities: [act('curta')] }), /10 a 300/],
+    [body({ subtasks: [] }), /1 a 20 subtarefas/],
+    [body({ subtasks: Array.from({ length: 21 }, () => sub()) }), /1 a 20 subtarefas/],
+    [body({ subtasks: [sub({ activities: Array.from({ length: 51 }, () => act()) })] }), /50 atividades/],
+    [body({ subtasks: [sub({ activities: [] })] }), /Subtarefa 1/],
+    [body({ subtasks: [sub({ activities: [act('o script', 'Dançar')] })] }), /ação/],
+    [body({ subtasks: [sub({ activities: [act('curta')] })] }), /10 a 300/],
+    [body({ subtasks: [sub({ cat: 'CAT-999' })] }), /CAT-999 não está no catálogo/],
+    [body({ subtasks: [sub({ cat: 'CAT-166', size: 'G' })] }), /CAT-166 não tem tamanho G/],
+    [{ name: 'Antigo', public: false, activities: [act()] }, /subtarefas/],
     [body({ public: 'sim' }), /público/i],
   ];
   for (const [b, re] of cases) {

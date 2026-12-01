@@ -18,17 +18,20 @@ function setup() {
 }
 
 const act = (text, action = 'Desenvolver') => ({ action, text });
+// Rascunho de uma subtarefa só, sem CAT/tamanho.
+const one = (...acts) => [{ cat: null, size: null, activities: acts }];
 
-test('rascunho "Padrão" (migração 7): atividades vindas dos itens antigos; itens antigos seguem legíveis', () => {
+test('rascunho "Padrão" (migrações 7 e 8): cada atividade vinda dos itens antigos é uma subtarefa sem CAT; itens antigos seguem legíveis', () => {
   const { templates } = setup();
   const t = templates.get(SYSTEM_TEMPLATE_ID);
   assert.equal(t.name, 'Padrão');
   assert.equal(t.public, true);
   assert.equal(t.ownerId, null);
-  assert.deepEqual(t.activities, [
-    { action: 'Analisar', text: 'Analise da demanda' },
-    { action: 'Desenvolver', text: 'Implementação da demanda' },
+  assert.deepEqual(t.subtasks, [
+    { cat: null, size: null, activities: [{ action: 'Analisar', text: 'Analise da demanda' }] },
+    { cat: null, size: null, activities: [{ action: 'Desenvolver', text: 'Implementação da demanda' }] },
   ]);
+  assert.equal(t.activities, undefined);
   const [a, i] = MODELS;
   assert.deepEqual(t.items, [
     { cat: 'CAT-105', size: 'M', summary: a.summary, description: a.description },
@@ -36,27 +39,37 @@ test('rascunho "Padrão" (migração 7): atividades vindas dos itens antigos; it
   ]);
 });
 
-test('create/get/update/remove mantêm a ordem das atividades', () => {
-  const { templates, bia } = setup();
-  const t = templates.create({ name: 'Meu', public: false, activities: [act('segunda coisa a fazer'), act('primeira coisa', 'Analisar')] }, bia.id);
+test('create/get/update/remove mantêm a ordem das subtarefas e das atividades de cada uma', () => {
+  const { db, templates, bia } = setup();
+  const subtasks = [
+    { cat: 'CAT-166', size: 'P', activities: [act('segunda coisa a fazer'), act('primeira coisa', 'Analisar')] },
+    { cat: 'CAT-105', size: null, activities: [act('terceira coisa', 'Testar')] },
+    { cat: null, size: null, activities: [act('quarta coisa', 'Publicar'), act('quinta coisa', 'Documentar')] },
+  ];
+  const t = templates.create({ name: 'Meu', public: false, subtasks }, bia.id);
   assert.equal(t.ownerId, bia.id);
   assert.equal(t.ownerName, 'Bia');
-  assert.deepEqual(t.activities.map((x) => x.text), ['segunda coisa a fazer', 'primeira coisa']);
+  assert.deepEqual(t.subtasks, subtasks);
+  assert.deepEqual(templates.get(t.id).subtasks, subtasks);
   assert.deepEqual(t.items, []);
-  const u = templates.update(t.id, { name: 'Outro', public: true, activities: [act('a carga de dados', 'Testar')] });
+  const u = templates.update(t.id, { name: 'Outro', public: true, subtasks: one(act('a carga de dados', 'Testar')) });
   assert.equal(u.name, 'Outro');
   assert.equal(u.public, true);
-  assert.deepEqual(u.activities, [act('a carga de dados', 'Testar')]);
+  assert.deepEqual(u.subtasks, one(act('a carga de dados', 'Testar')));
+  // Regravar não deixa sobra das subtarefas antigas.
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM support_draft_subtasks WHERE template_id = ?').get(t.id).n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM support_draft_activities WHERE template_id = ?').get(t.id).n, 1);
   assert.ok(u.updatedAt > t.updatedAt);
   assert.equal(templates.remove(t.id), true);
   assert.equal(templates.get(t.id), null);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM support_draft_subtasks WHERE template_id = ?').get(t.id).n, 0);
   assert.equal(templates.remove(t.id), false);
 });
 
 test('visíveis: públicos + os próprios; admin vê todos', () => {
   const { templates, ana, bia, caio } = setup();
-  const priv = templates.create({ name: 'Privado da Bia', public: false, activities: [act('atividade qualquer')] }, bia.id);
-  const pub = templates.create({ name: 'Público da Bia', public: true, activities: [act('atividade qualquer')] }, bia.id);
+  const priv = templates.create({ name: 'Privado da Bia', public: false, subtasks: one(act('atividade qualquer')) }, bia.id);
+  const pub = templates.create({ name: 'Público da Bia', public: true, subtasks: one(act('atividade qualquer')) }, bia.id);
   const names = (list) => list.map((t) => t.name);
   assert.deepEqual(names(templates.listVisible({ id: caio.id, role: 'user' })), ['Padrão', 'Público da Bia']);
   assert.deepEqual(names(templates.listVisible({ id: bia.id, role: 'user' })), ['Padrão', 'Privado da Bia', 'Público da Bia']);
@@ -68,7 +81,7 @@ test('visíveis: públicos + os próprios; admin vê todos', () => {
 test('último rascunho usado por usuário; some quando o rascunho é excluído', () => {
   const { templates, bia, caio } = setup();
   assert.equal(templates.lastUsed(bia.id), null);
-  const t = templates.create({ name: 'X', public: true, activities: [act('atividade qualquer')] }, bia.id);
+  const t = templates.create({ name: 'X', public: true, subtasks: one(act('atividade qualquer')) }, bia.id);
   templates.setLastUsed(bia.id, t.id);
   templates.setLastUsed(caio.id, SYSTEM_TEMPLATE_ID);
   assert.equal(templates.lastUsed(bia.id), t.id);
@@ -79,16 +92,16 @@ test('último rascunho usado por usuário; some quando o rascunho é excluído',
 
 test('usuário apagado: os rascunhos dele ficam como do sistema', () => {
   const { db, templates, bia } = setup();
-  const t = templates.create({ name: 'X', public: true, activities: [act('atividade qualquer')] }, bia.id);
+  const t = templates.create({ name: 'X', public: true, subtasks: one(act('atividade qualquer')) }, bia.id);
   db.prepare('DELETE FROM users WHERE id = ?').run(bia.id);
   const kept = templates.get(t.id);
   assert.equal(kept.ownerId, null);
-  assert.equal(kept.activities.length, 1);
+  assert.equal(kept.subtasks[0].activities.length, 1);
 });
 
 test('usable: público ou próprio (o admin vê os privados alheios, mas não os usa)', () => {
   const { templates, ana, bia } = setup();
-  const priv = templates.create({ name: 'P', public: false, activities: [act('atividade qualquer')] }, bia.id);
+  const priv = templates.create({ name: 'P', public: false, subtasks: one(act('atividade qualquer')) }, bia.id);
   assert.equal(templates.isUsable(priv, { id: ana.id, role: 'admin' }), false);
   assert.equal(templates.isUsable(priv, { id: bia.id, role: 'user' }), true);
   assert.equal(templates.isUsable(templates.get('padrao'), { id: ana.id, role: 'admin' }), true);

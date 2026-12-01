@@ -168,3 +168,92 @@ test('calendário: limite diário menor e hora de início própria', () => {
   const late = planCalendar({ minutes: [120], startDate: '2026-11-30', startTime: '23:00', dailyLimit: 480 });
   assert.deepEqual(late.entries.map((e) => [e.date, e.start, e.minutes]), [['2026-11-30', '23:00', 60], ['2026-12-01', '23:00', 60]]);
 });
+
+// ---- Rascunho com subtarefas (CAT, tamanho, atividades) carregado no wizard ----
+import { flattenDraft, proposeFromDraft, DRAFT_LIMITS } from '../src/shared/groupPlan.js';
+
+const DRAFT_CATALOG = [
+  { cat: 'CAT-105', size: 'P' }, { cat: 'CAT-105', size: 'M' },
+  { cat: 'CAT-166', size: 'P' }, { cat: 'CAT-200', size: 'G' },
+];
+const dAct = (action, text) => ({ action, text, phase: phaseOfAction(action) });
+const DRAFT = [
+  { cat: 'CAT-105', size: 'M', activities: [dAct('Analisar', 'o script SQL atual'), dAct('Levantar', 'as regras de negócio')] },
+  { cat: 'CAT-166', size: 'P', activities: [dAct('Desenvolver', 'a carga nova do painel'), dAct('Testar', 'a carga com dados reais'), dAct('Publicar', 'o painel em produção')] },
+];
+const loaded = () => flattenDraft(DRAFT).map((a) => ({ ...a, phase: phaseOfAction(a.action) }));
+
+test('rascunho: limites de 20 subtarefas e 50 atividades', () => {
+  assert.deepEqual(DRAFT_LIMITS, { subtasks: 20, activities: 50 });
+});
+
+test('flattenDraft: atividades em ordem, cada uma lembrando a subtarefa do rascunho de origem', () => {
+  assert.deepEqual(flattenDraft(DRAFT).map((a) => [a.action, a.origin]), [['Analisar', 0], ['Levantar', 0], ['Desenvolver', 1], ['Testar', 1], ['Publicar', 1]]);
+  assert.deepEqual(Object.keys(flattenDraft(DRAFT)[0]).sort(), ['action', 'origin', 'text']);
+  assert.deepEqual(flattenDraft([]), []);
+});
+
+test('proposeFromDraft: mesma quantidade de subtarefas → agrupamento exato do rascunho, com CAT e tamanho', () => {
+  const out = proposeFromDraft(loaded(), 900, DRAFT, DRAFT_CATALOG); // 15h → 2 subtarefas
+  assert.equal(out.exact, true);
+  assert.deepEqual(out.subtasks.map((s) => [s.activities, s.cat, s.size, s.warning]), [
+    [[0, 1], 'CAT-105', 'M', ''],
+    [[2, 3, 4], 'CAT-166', 'P', ''],
+  ]);
+  assert.equal(out.subtasks[0].phase, 'analise');
+  assert.equal(out.subtasks[0].summary, 'Analisar - o script SQL atual');
+  assert.equal(out.subtasks[1].description, '1. Desenvolver a carga nova do painel\n2. Testar a carga com dados reais\n3. Publicar o painel em produção');
+});
+
+test('proposeFromDraft: quantidade diferente → distribuição de hoje; cada subtarefa herda da origem da 1ª atividade', () => {
+  const out = proposeFromDraft(loaded(), 1320, DRAFT, DRAFT_CATALOG); // 22h → 3 subtarefas
+  assert.equal(out.exact, false);
+  assert.deepEqual(out.subtasks.map((s) => [s.activities, s.cat, s.size]), [
+    [[0, 1], 'CAT-105', 'M'],
+    [[2, 3], 'CAT-166', 'P'],
+    [[4], 'CAT-166', 'P'],
+  ]);
+  const one = proposeFromDraft(loaded(), 450, DRAFT, DRAFT_CATALOG); // 7h30 → 1 subtarefa
+  assert.deepEqual(one.subtasks.map((s) => [s.activities, s.cat, s.size]), [[[0, 1, 2, 3, 4], 'CAT-105', 'M']]);
+});
+
+test('proposeFromDraft: falta de atividade devolve a mesma mensagem de hoje', () => {
+  assert.match(proposeFromDraft(loaded(), 2400, DRAFT, DRAFT_CATALOG).error, /^40h exigem 6 subtarefas; você descreveu 5 atividades/);
+});
+
+test('proposeFromDraft: linhas editadas depois de carregar (nova sem origem, removida, reordenada)', () => {
+  // Linha nova no começo: sem origem → a 1ª subtarefa fica sem CAT; agrupamento exato não vale mais.
+  const withNew = [dAct('Mapear', 'as fontes de dados novas'), ...loaded()].map((a) => ({ ...a, origin: a.origin ?? null }));
+  const a = proposeFromDraft(withNew, 900, DRAFT, DRAFT_CATALOG);
+  assert.equal(a.exact, false);
+  assert.deepEqual(a.subtasks.map((s) => [s.activities, s.cat, s.size]), [[[0, 1, 2], '', ''], [[3, 4, 5], 'CAT-166', 'P']]);
+  // Todas as atividades da subtarefa 1 do rascunho removidas: não é exato (subtarefa sem atividade).
+  const noFirst = loaded().slice(2).concat([dAct('Documentar', 'o processo de carga')]).map((x) => ({ ...x, origin: x.origin ?? null }));
+  const b = proposeFromDraft(noFirst, 900, DRAFT, DRAFT_CATALOG);
+  assert.equal(b.exact, false);
+  assert.deepEqual(b.subtasks.map((s) => [s.activities, s.cat]), [[[0, 1], 'CAT-166'], [[2, 3], 'CAT-166']]);
+  // Reordenada de forma que as origens se cruzam: distribuição de hoje.
+  const l = loaded();
+  const crossed = [l[2], l[0], l[1], l[3], l[4]];
+  const c = proposeFromDraft(crossed, 900, DRAFT, DRAFT_CATALOG);
+  assert.equal(c.exact, false);
+  assert.deepEqual(c.subtasks.map((s) => [s.activities, s.cat, s.size]), [[[0, 1, 2], 'CAT-166', 'P'], [[3, 4], 'CAT-166', 'P']]);
+  // Reordenada dentro da mesma subtarefa: continua exato.
+  const inside = [l[1], l[0], l[4], l[2], l[3]];
+  assert.equal(proposeFromDraft(inside, 900, DRAFT, DRAFT_CATALOG).exact, true);
+});
+
+test('proposeFromDraft: CAT ou tamanho que saiu do catálogo fica vazio, com aviso', () => {
+  const draft = [
+    { cat: 'CAT-999', size: 'M', activities: DRAFT[0].activities },
+    { cat: 'CAT-166', size: 'G', activities: DRAFT[1].activities },
+  ];
+  const out = proposeFromDraft(loaded(), 900, draft, DRAFT_CATALOG);
+  assert.deepEqual(out.subtasks.map((s) => [s.cat, s.size, s.warning]), [
+    ['', '', 'o CAT do rascunho não está mais no catálogo'],
+    ['CAT-166', '', 'o tamanho do rascunho não está mais no catálogo'],
+  ]);
+  // Sem CAT/tamanho no rascunho: campos vazios, sem aviso.
+  const blank = [{ cat: null, size: null, activities: DRAFT[0].activities }, { cat: 'CAT-105', size: null, activities: DRAFT[1].activities }];
+  assert.deepEqual(proposeFromDraft(loaded(), 900, blank, DRAFT_CATALOG).subtasks.map((s) => [s.cat, s.size, s.warning]), [['', '', ''], ['CAT-105', '', '']]);
+});

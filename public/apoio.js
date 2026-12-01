@@ -1,9 +1,10 @@
 // Tela "Tarefas de apoio": lista itens atribuídos (com a agrupadora e as subtarefas de cada épico),
-// mantém os rascunhos de atividades e cria, pelo assistente, a agrupadora do épico, as subtarefas e
+// mantém os rascunhos (subtarefas com CAT, tamanho e atividades) e cria, pelo assistente, a agrupadora do épico, as subtarefas e
 // os apontamentos. Texto vindo do Jira ou dos rascunhos entra sempre por textContent/value.
 import { parseDuration, formatDuration } from '/lib/time.js';
 import {
-  PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, subtaskCount, shortageMessage, proposeSubtasks, describeBlock,
+  PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT, DRAFT_LIMITS, DRAFT_CAT_GONE, DRAFT_SIZE_GONE,
+  subtaskCount, shortageMessage, proposeSubtasks, proposeFromDraft, flattenDraft, describeBlock,
   moveActivity, isValidPartition, splitByPercent, hoursProblems, fmtHours, activityLine,
 } from '/lib/groupPlan.js';
 
@@ -17,6 +18,7 @@ const STEPS = ['Agrupadora', 'Atividades', 'Horas', 'Subtarefas', 'Apontamento',
 const state = {
   items: [], selected: null, results: new Map(), busy: false, collapsed: new Set(),
   cats: new Map(), // catálogo de UST: CAT → { task, sizes }
+  catalogItems: [], // itens do catálogo [{ cat, size }] (herança de CAT/tamanho do rascunho)
   actions: [], // [{ action, phase }]
   templates: [], canEdit: false, lastUsedId: null,
 };
@@ -59,6 +61,7 @@ function dailyLimit() {
 // ---------- catálogo de UST ----------
 const catNum = (cat) => Number(String(cat).slice(4));
 function setCatalog(items) {
+  state.catalogItems = items.map((i) => ({ cat: i.cat, size: i.size }));
   state.cats = new Map();
   for (const i of items) {
     const c = state.cats.get(i.cat) ?? { task: i.task ?? '', sizes: [] };
@@ -68,6 +71,30 @@ function setCatalog(items) {
   for (const c of state.cats.values()) c.sizes.sort((a, b) => SIZE_ORDER.indexOf(a) - SIZE_ORDER.indexOf(b));
 }
 const catTask = (cat) => state.cats.get(cat)?.task ?? '';
+const draftActivityCount = (t) => t.subtasks.reduce((n, s) => n + s.activities.length, 0);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// Selects de CAT e tamanho de uma subtarefa s ({ cat, size, warning }); trocar limpa o aviso.
+// noGroup: tira o CAT-87 (item da agrupadora) da lista.
+function catSizeSelects(s, { noGroup = false, onChange } = {}) {
+  const cats = [...state.cats.keys()].filter((c) => !noGroup || c !== GROUP_CAT).sort((a, b) => catNum(a) - catNum(b));
+  const catSel = el('select', { class: 'tk-cat', 'aria-label': 'CAT' }, el('option', { value: '' }, 'escolha o CAT'),
+    ...cats.map((c) => el('option', { value: c }, catTask(c) ? `${c} · ${catTask(c)}` : c)));
+  catSel.value = s.cat;
+  const sizeSel = el('select', { class: 'tk-size', 'aria-label': 'Tamanho' });
+  const fillSizes = () => {
+    const sizes = state.cats.get(s.cat)?.sizes ?? [];
+    if (!sizes.includes(s.size)) s.size = '';
+    sizeSel.replaceChildren(el('option', { value: '' }, 'tamanho'), ...sizes.map((z) => el('option', { value: z }, z)));
+    sizeSel.value = s.size;
+  };
+  fillSizes();
+  const warn = el('span', { class: 'tk-note' }, s.warning ?? '');
+  const changed = () => { s.warning = ''; warn.textContent = ''; onChange?.(); };
+  catSel.addEventListener('change', () => { s.cat = catSel.value; fillSizes(); changed(); });
+  sizeSel.addEventListener('change', () => { s.size = sizeSel.value; changed(); });
+  return [catSel, sizeSel, warn];
+}
 // Rótulo de uma tarefa de apoio: "CAT-105 · Realizar diagnóstico" (catálogo do app, senão o texto do Jira).
 function taskLabel(t) {
   if (!t.cat) return MODEL_LABEL[t.model] ?? 'Apoio';
@@ -173,7 +200,9 @@ const totalMin = () => parseDuration(wz.totalText);
 function newWizard(epicKey) {
   return {
     epicKey, step: 0, status: null, epic: null, groupSummary: GROUP_TITLE,
-    activities: [{ action: '', text: '' }], totalText: '', blocks: null, subs: [],
+    // activities[k].origin: subtarefa do rascunho carregado de onde veio a linha (null = linha nova).
+    // draft: subtarefas do rascunho carregado ([{ cat, size }]) ou null.
+    activities: [{ action: '', text: '', origin: null }], draft: null, totalText: '', blocks: null, subs: [],
     mode: 'percent', percents: { ...DEFAULT_PERCENT }, manual: [], startDate: isoLocal(new Date()), startTime: '08:00', limit: dailyLimit(),
     worklogs: null, preview: null, templateId: null, busy: false, draftName: '', draftPublic: false,
   };
@@ -274,17 +303,24 @@ function gridProblem() {
   return '';
 }
 
-// Proposta das subtarefas a partir das atividades (refeita quando a contagem ou as atividades mudam).
+// Proposta das subtarefas a partir das atividades (refeita quando a contagem, as atividades ou o
+// rascunho carregado mudam). Com rascunho: agrupamento e CAT/tamanho vêm dele (proposeFromDraft);
+// sem rascunho: distribuição de hoje, mantendo o CAT/tamanho já escolhidos por posição.
 function ensureSubtasks() {
   const acts = withPhase(wz.activities);
   const n = subtaskCount(totalMin());
-  const key = JSON.stringify([acts.map((a) => [a.action, a.text]), n]);
+  const key = JSON.stringify([acts.map((a) => [a.action, a.text, a.origin ?? null]), n, wz.draft]);
   if (wz.subsKey === key && wz.blocks && isValidPartition(wz.blocks, acts.length)) return;
-  const prop = proposeSubtasks(acts, totalMin());
-  if (prop.error) return;
   const old = wz.subs;
+  const prop = wz.draft ? proposeFromDraft(acts, totalMin(), wz.draft, state.catalogItems) : proposeSubtasks(acts, totalMin());
+  if (prop.error) return;
   wz.blocks = prop.subtasks.map((s) => s.activities);
-  wz.subs = prop.subtasks.map((s, i) => ({ ...s, cat: old[i]?.cat ?? '', size: old[i]?.size ?? '', summaryEdited: false, descEdited: false }));
+  wz.exact = Boolean(prop.exact);
+  wz.subs = prop.subtasks.map((s, i) => ({
+    ...s,
+    cat: wz.draft ? s.cat : old[i]?.cat ?? '', size: wz.draft ? s.size : old[i]?.size ?? '', warning: wz.draft ? s.warning : '',
+    summaryEdited: false, descEdited: false,
+  }));
   wz.subsKey = key;
   wz.worklogs = null;
 }
@@ -310,6 +346,7 @@ function renderWizard() {
 }
 
 function refreshNav() {
+  if (!wz) return; // linhas de atividade também são usadas no editor de rascunhos, sem assistente aberto
   const p = wz.result ? '' : stepProblem();
   $('wzHint').textContent = wz.result ? '' : p;
   $('wzBack').hidden = wz.step === 0 || Boolean(wz.result);
@@ -367,7 +404,8 @@ function activityRows(list, redraw) {
     remove.addEventListener('click', () => { list.splice(n, 1); redraw(); });
     return el('div', { class: 'tk-row' },
       el('div', { class: 'tk-head' }, el('strong', {}, `${n + 1}.`), actionSelect(a, () => { preview.textContent = activityLine(a); }), text),
-      preview, el('div', { class: 'tk-tools' }, up, down, remove));
+      preview, el('div', { class: 'tk-tools' }, up, down, remove,
+        Number.isInteger(a.origin) ? el('span', { class: 'muted' }, `do rascunho: subtarefa ${a.origin + 1}`) : null));
   });
 }
 
@@ -375,10 +413,10 @@ function activityRows(list, redraw) {
 function stepActivities() {
   const redraw = () => renderWizard();
   const add = el('button', { type: 'button', disabled: wz.activities.length >= GROUP_LIMITS.activities }, 'Adicionar atividade');
-  add.addEventListener('click', () => { wz.activities.push({ action: '', text: '' }); redraw(); });
+  add.addEventListener('click', () => { wz.activities.push({ action: '', text: '', origin: null }); redraw(); });
   const usable = state.templates.filter((t) => t.usable);
   const pick = el('select', { 'aria-label': 'Rascunho' }, el('option', { value: '' }, usable.length ? 'escolha um rascunho' : 'nenhum rascunho'),
-    ...usable.map((t) => el('option', { value: t.id }, `${t.name}${t.public ? '' : ' (privado)'} · ${t.activities.length} atividades`)));
+    ...usable.map((t) => el('option', { value: t.id }, `${t.name}${t.public ? '' : ' (privado)'} · ${plural(t.subtasks.length, 'subtarefa', 'subtarefas')}, ${plural(draftActivityCount(t), 'atividade', 'atividades')}`)));
   pick.value = wz.templateId ?? state.lastUsedId ?? '';
   const loadBtn = el('button', { type: 'button', disabled: !usable.length }, 'Carregar rascunho');
   loadBtn.addEventListener('click', () => {
@@ -386,35 +424,48 @@ function stepActivities() {
     if (!t) return;
     const hasText = wz.activities.some((a) => a.text.trim());
     if (hasText && !confirm('Carregar o rascunho substitui as atividades atuais. Continuar?')) return;
-    wz.activities = t.activities.map((a) => ({ action: a.action, text: a.text }));
+    wz.activities = flattenDraft(t.subtasks);
+    wz.draft = t.subtasks.map((x) => ({ cat: x.cat ?? null, size: x.size ?? null }));
     wz.templateId = t.id;
+    wz.subsKey = null;
     redraw();
   });
-  const tools = [el('div', { class: 'tk-tools' }, add, el('span', { class: 'spacer' }), pick, loadBtn)];
-  if (state.canEdit) {
-    const name = textInput(wz.draftName, { maxLength: LIMITS.name, placeholder: 'nome do rascunho', 'aria-label': 'Nome do rascunho' }, (v) => { wz.draftName = v; });
-    const pub = el('input', { type: 'checkbox', checked: wz.draftPublic });
-    pub.addEventListener('change', () => { wz.draftPublic = pub.checked; });
-    const save = el('button', { type: 'button' }, 'Salvar como rascunho');
-    const note = el('span', { class: 'muted' });
-    save.addEventListener('click', async () => {
-      if (!wz.draftName.trim()) { note.textContent = 'Informe o nome do rascunho.'; return; }
-      save.disabled = true;
-      try {
-        const { template } = await api('/api/support/templates', { name: wz.draftName.trim(), public: wz.draftPublic, activities: wz.activities.map((a) => ({ action: a.action, text: a.text.trim() })) });
-        note.textContent = `Rascunho “${template.name}” salvo.`;
-        wz.templateId = template.id;
-        await loadTemplates();
-      } catch (e) {
-        note.textContent = e.message;
-      } finally {
-        save.disabled = false;
-      }
-    });
-    tools.push(el('div', { class: 'tk-tools' }, name, el('label', { class: 'inline' }, pub, 'Público'), save, note));
-  }
+  const loaded = wz.draft ? [el('p', { class: 'help' }, `Rascunho com ${plural(wz.draft.length, 'subtarefa', 'subtarefas')}: se as horas derem a mesma quantidade, o agrupamento do rascunho é mantido; senão cada subtarefa herda o CAT e o tamanho da subtarefa do rascunho de onde vem a sua 1ª atividade.`)] : [];
   return [el('p', { class: 'help' }, 'Cada linha vira uma linha da descrição: a ação com a atividade, por exemplo “Analisar o script SQL e o documento de negócio”. A ação define a fase (Análise, Execução, Testes ou Produção).'),
-    ...activityRows(wz.activities, redraw), ...tools];
+    ...loaded, ...activityRows(wz.activities, redraw), el('div', { class: 'tk-tools' }, add, el('span', { class: 'spacer' }), pick, loadBtn), ...draftSaveTools()];
+}
+
+// "Salvar como rascunho" (passos 2 e 4). No passo 4 grava as subtarefas propostas (CAT, tamanho e
+// atividades); antes dele, cada atividade do passo 2 vira uma subtarefa sem CAT/tamanho.
+function draftSaveTools() {
+  if (!state.canEdit) return [];
+  const name = textInput(wz.draftName, { maxLength: LIMITS.name, placeholder: 'nome do rascunho', 'aria-label': 'Nome do rascunho' }, (v) => { wz.draftName = v; });
+  const pub = el('input', { type: 'checkbox', checked: wz.draftPublic });
+  pub.addEventListener('change', () => { wz.draftPublic = pub.checked; });
+  const save = el('button', { type: 'button' }, 'Salvar como rascunho');
+  const note = el('span', { class: 'muted' });
+  save.addEventListener('click', async () => {
+    if (!wz.draftName.trim()) { note.textContent = 'Informe o nome do rascunho.'; return; }
+    const act = (a) => ({ action: a.action, text: a.text.trim() });
+    const subtasks = wz.step >= 3 && wz.subs.length
+      ? wz.subs.map((x) => ({ cat: x.cat || null, size: x.size || null, activities: x.activities.map((k) => act(wz.activities[k])) }))
+      : wz.activities.map((a) => ({ cat: null, size: null, activities: [act(a)] }));
+    save.disabled = true;
+    try {
+      const { template } = await api('/api/support/templates', { name: wz.draftName.trim(), public: wz.draftPublic, subtasks });
+      note.textContent = `Rascunho “${template.name}” salvo (${plural(template.subtasks.length, 'subtarefa', 'subtarefas')}).`;
+      wz.templateId = template.id;
+      await loadTemplates();
+    } catch (e) {
+      note.textContent = e.message;
+    } finally {
+      save.disabled = false;
+    }
+  });
+  const what = wz.step >= 3
+    ? 'Salvar como rascunho grava as subtarefas acima, com CAT, tamanho e atividades.'
+    : 'Salvar como rascunho grava cada atividade como uma subtarefa, sem CAT nem tamanho (no passo Subtarefas grava o agrupamento com CAT e tamanho).';
+  return [el('div', { class: 'tk-tools' }, name, el('label', { class: 'inline' }, pub, 'Público'), save, note), el('p', { class: 'help' }, what)];
 }
 
 // Passo 3: total de horas.
@@ -437,21 +488,8 @@ function stepHours() {
 function stepSubtasks() {
   ensureSubtasks();
   const acts = withPhase(wz.activities);
-  const cats = [...state.cats.keys()].sort((a, b) => catNum(a) - catNum(b));
   const cards = wz.subs.map((s, i) => {
-    const catSel = el('select', { class: 'tk-cat', 'aria-label': 'CAT' }, el('option', { value: '' }, 'escolha o CAT'),
-      ...cats.map((c) => el('option', { value: c }, catTask(c) ? `${c} · ${catTask(c)}` : c)));
-    catSel.value = s.cat;
-    const sizeSel = el('select', { class: 'tk-size', 'aria-label': 'Tamanho' });
-    const fillSizes = () => {
-      const sizes = state.cats.get(s.cat)?.sizes ?? [];
-      if (!sizes.includes(s.size)) s.size = '';
-      sizeSel.replaceChildren(el('option', { value: '' }, 'tamanho'), ...sizes.map((z) => el('option', { value: z }, z)));
-      sizeSel.value = s.size;
-    };
-    fillSizes();
-    catSel.addEventListener('change', () => { s.cat = catSel.value; fillSizes(); refreshNav(); });
-    sizeSel.addEventListener('change', () => { s.size = sizeSel.value; refreshNav(); });
+    const [catSel, sizeSel, warn] = catSizeSelects(s, { onChange: refreshNav });
     const title = textInput(s.summary, { class: 'tk-title', maxLength: GROUP_LIMITS.title, 'aria-label': 'Título' }, (v) => { s.summary = v; s.summaryEdited = true; });
     const desc = textInput(s.description, { tag: 'textarea', rows: 3, maxLength: GROUP_LIMITS.description, 'aria-label': 'Descrição' }, (v) => { s.description = v; s.descEdited = true; });
     const moves = [];
@@ -466,13 +504,18 @@ function stepSubtasks() {
       moves.push(b);
     }
     return el('div', { class: 'tk-row' },
-      el('div', { class: 'tk-head' }, el('strong', {}, `Subtarefa ${i + 1}`), el('span', { class: 'badge' }, PHASE_LABEL[s.phase]), catSel, sizeSel),
+      el('div', { class: 'tk-head' }, el('strong', {}, `Subtarefa ${i + 1}`), el('span', { class: 'badge' }, PHASE_LABEL[s.phase]), catSel, sizeSel, warn),
       el('ol', { class: 'wz-acts', start: s.activities[0] + 1 }, ...s.activities.map((k) => el('li', {}, activityLine(acts[k])))),
       field('Título', title, 'wide'), field('Descrição', desc, 'wide'),
       el('div', { class: 'tk-tools' }, ...moves));
   });
   const empty = state.cats.size ? [] : [el('p', { class: 'bad' }, 'O catálogo de UST está vazio: o administrador precisa importar a planilha na tela Catálogo.')];
-  return [el('p', { class: 'help' }, 'As atividades foram distribuídas em ordem entre as subtarefas; cada uma fica com a fase da maioria das suas ações. Escolha CAT e tamanho de cada subtarefa (só os do catálogo de UST).'), ...empty, ...cards];
+  const how = !wz.draft
+    ? 'As atividades foram distribuídas em ordem entre as subtarefas. Escolha CAT e tamanho de cada subtarefa (só os do catálogo de UST).'
+    : wz.exact
+      ? 'Agrupamento do rascunho mantido, com o CAT e o tamanho de cada subtarefa dele (dá para trocar).'
+      : 'O agrupamento do rascunho não se aplica (outra quantidade de subtarefas ou atividades alteradas): as atividades foram distribuídas em ordem e cada subtarefa herdou o CAT e o tamanho da subtarefa do rascunho de onde vem a sua 1ª atividade (dá para trocar).';
+  return [el('p', { class: 'help' }, `${how} Cada subtarefa fica com a fase da maioria das suas ações.`), ...empty, ...cards, ...draftSaveTools()];
 }
 
 // Passo 5: divisão das horas e grade de datas.
@@ -775,9 +818,15 @@ function renderTemplates() {
       el('td', {}, t.name),
       el('td', {}, t.public ? 'público' : 'privado'),
       el('td', {}, t.system ? 'sistema' : (t.mine ? 'você' : (t.ownerName ?? '—'))),
-      el('td', { class: 'wrap', title: t.activities.map(activityLine).join('\n') }, `${t.activities.length} · ${t.activities.slice(0, 3).map((a) => a.action).join(', ')}${t.activities.length > 3 ? '…' : ''}`),
+      el('td', { class: 'wrap', title: draftSummary(t) }, `${plural(t.subtasks.length, 'subtarefa', 'subtarefas')} · ${plural(draftActivityCount(t), 'atividade', 'atividades')}`,
+        el('div', { class: 'muted' }, t.subtasks.slice(0, 3).map((x) => x.cat ? `${x.cat}${x.size ? ` ${x.size}` : ''}` : 'sem CAT').join(', ') + (t.subtasks.length > 3 ? '…' : ''))),
       actions);
   }));
+}
+
+// Texto do title da linha: cada subtarefa com CAT/tamanho e as atividades.
+function draftSummary(t) {
+  return t.subtasks.map((x, i) => `Subtarefa ${i + 1}${x.cat ? ` (${x.cat}${x.size ? ` ${x.size}` : ''})` : ''}: ${x.activities.map(activityLine).join('; ')}`).join('\n');
 }
 
 async function removeTemplate(t, button) {
@@ -792,10 +841,26 @@ async function removeTemplate(t, button) {
   }
 }
 
-const editor = { id: null, rows: [] };
+// Editor de rascunho: subtarefas em ordem, cada uma com CAT/tamanho opcionais e as suas atividades.
+const editor = { id: null, subs: [] };
+const newEditorSub = () => ({ cat: '', size: '', warning: '', activities: [{ action: '', text: '' }] });
+const editorActivityCount = () => editor.subs.reduce((n, x) => n + x.activities.length, 0);
+
 function openEditor(t) {
   editor.id = t?.id ?? null;
-  editor.rows = t ? t.activities.map((a) => ({ ...a })) : [{ action: '', text: '' }];
+  // CAT/tamanho que saíram do catálogo ficam vazios, com aviso (o servidor recusaria ao salvar).
+  editor.subs = t
+    ? t.subtasks.map((x) => {
+      const sizes = x.cat ? state.cats.get(x.cat)?.sizes : null;
+      const catGone = Boolean(x.cat) && !sizes;
+      const sizeGone = !catGone && Boolean(x.size) && !sizes?.includes(x.size);
+      return {
+        cat: catGone ? '' : x.cat ?? '', size: catGone || sizeGone ? '' : x.size ?? '',
+        warning: catGone ? DRAFT_CAT_GONE : sizeGone ? DRAFT_SIZE_GONE : '',
+        activities: x.activities.map((a) => ({ ...a })),
+      };
+    })
+    : [newEditorSub()];
   $('templateTitle').textContent = t ? `Editar rascunho “${t.name}”` : 'Novo rascunho';
   $('tplName').value = t?.name ?? '';
   $('tplPublic').checked = Boolean(t?.public);
@@ -805,15 +870,37 @@ function openEditor(t) {
 }
 
 function renderEditor() {
-  $('btnTplAdd').disabled = editor.rows.length >= GROUP_LIMITS.activities;
-  $('tplItems').replaceChildren(...activityRows(editor.rows, renderEditor));
+  const full = editorActivityCount() >= DRAFT_LIMITS.activities;
+  $('btnTplAdd').disabled = editor.subs.length >= DRAFT_LIMITS.subtasks || full;
+  $('tplCount').textContent = `${plural(editor.subs.length, 'subtarefa', 'subtarefas')} de ${DRAFT_LIMITS.subtasks}; ${plural(editorActivityCount(), 'atividade', 'atividades')} de ${DRAFT_LIMITS.activities}.`;
+  $('tplItems').replaceChildren(...editor.subs.map((sub, i) => {
+    const [catSel, sizeSel, warn] = catSizeSelects(sub, { noGroup: true });
+    const move = (d) => { const [x] = editor.subs.splice(i, 1); editor.subs.splice(i + d, 0, x); renderEditor(); };
+    const up = el('button', { type: 'button', class: 'link', disabled: i === 0 }, 'subir subtarefa');
+    up.addEventListener('click', () => move(-1));
+    const down = el('button', { type: 'button', class: 'link', disabled: i === editor.subs.length - 1 }, 'descer subtarefa');
+    down.addEventListener('click', () => move(1));
+    const remove = el('button', { type: 'button', class: 'link', disabled: editor.subs.length === 1 }, 'remover subtarefa');
+    remove.addEventListener('click', () => { editor.subs.splice(i, 1); renderEditor(); });
+    const add = el('button', { type: 'button', disabled: full }, 'Adicionar atividade');
+    add.addEventListener('click', () => { sub.activities.push({ action: '', text: '' }); renderEditor(); });
+    return el('div', { class: 'tk-row tpl-sub' },
+      el('div', { class: 'tk-head' }, el('strong', {}, `Subtarefa ${i + 1}`), catSel, sizeSel, warn),
+      ...activityRows(sub.activities, renderEditor),
+      el('div', { class: 'tk-tools' }, add, el('span', { class: 'spacer' }), up, down, remove));
+  }));
 }
 
 async function saveTemplate() {
-  const body = { name: $('tplName').value.trim(), public: $('tplPublic').checked, activities: editor.rows.map((a) => ({ action: a.action, text: a.text.trim() })) };
+  const body = {
+    name: $('tplName').value.trim(), public: $('tplPublic').checked,
+    subtasks: editor.subs.map((x) => ({ cat: x.cat || null, size: x.size || null, activities: x.activities.map((a) => ({ action: a.action, text: a.text.trim() })) })),
+  };
   if (!body.name) return showError('Informe o nome do rascunho.', 'tplError');
-  const bad = body.activities.findIndex((a) => !a.action || a.text.length < GROUP_LIMITS.activityMin);
-  if (bad >= 0) return showError(`Atividade ${bad + 1}: escolha a ação e descreva com ${GROUP_LIMITS.activityMin} a ${GROUP_LIMITS.activityMax} caracteres.`, 'tplError');
+  for (const [i, x] of body.subtasks.entries()) {
+    const bad = x.activities.findIndex((a) => !a.action || a.text.length < GROUP_LIMITS.activityMin);
+    if (bad >= 0) return showError(`Subtarefa ${i + 1}, atividade ${bad + 1}: escolha a ação e descreva com ${GROUP_LIMITS.activityMin} a ${GROUP_LIMITS.activityMax} caracteres.`, 'tplError');
+  }
   $('btnTplSave').disabled = true;
   try {
     if (editor.id) await api(`/api/support/templates/${encodeURIComponent(editor.id)}`, body, 'PUT');
@@ -852,7 +939,7 @@ async function init() {
   $('wizardDialog').addEventListener('cancel', (ev) => { if (wz?.busy) ev.preventDefault(); });
   $('wizardDialog').addEventListener('close', () => { if (wz?.result) renderItems(); wz = null; });
   $('btnNewTemplate').addEventListener('click', () => openEditor(null));
-  $('btnTplAdd').addEventListener('click', () => { editor.rows.push({ action: '', text: '' }); renderEditor(); });
+  $('btnTplAdd').addEventListener('click', () => { editor.subs.push(newEditorSub()); renderEditor(); });
   $('btnTplCancel').addEventListener('click', () => $('templateDialog').close());
   $('btnTplSave').addEventListener('click', saveTemplate);
 

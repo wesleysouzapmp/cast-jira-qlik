@@ -82,6 +82,12 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; font: 14px/20px var(--font); background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+/* Barras de rolagem finas e discretas (polegar arredondado que escurece ao passar o mouse) */
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--faint); }
 .mono, code, pre { font-family: var(--mono); font-size: 12px; }
 .muted { color: var(--muted); }
 a { color: var(--accent); text-decoration: none; }
@@ -604,3 +610,6 @@ table.small { display: block; max-width: 100%; overflow-x: auto; }
 .wz-body table input, .wz-body table select { width: 100%; min-width: 0; }
 .slot.group { border-color: var(--border-strong); }
 .slot.sub { margin-left: 16px; }
+/* Editor de rascunho: subtarefas com as atividades dentro. */
+.tk-row.tpl-sub { background: var(--panel); border-color: var(--border-strong); }
+.tpl-sub .tk-row { margin-bottom: 0; }

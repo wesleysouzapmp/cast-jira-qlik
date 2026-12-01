@@ -28,6 +28,8 @@ export const GROUP_LIMITS = {
   comment: 1000,
   entryMax: 480,
 };
+// Rascunho (lista de subtarefas com CAT/tamanho opcionais e atividades): limites ao salvar.
+export const DRAFT_LIMITS = { subtasks: 20, activities: 50 };
 
 const STEP = 15;
 const ELLIPSIS = '…';
@@ -116,6 +118,56 @@ export function proposeSubtasks(activities, totalMin) {
 export function describeBlock(activities, idx) {
   const acts = idx.map((i) => activities[i]);
   return { activities: idx, phase: majorityPhase(acts.map((a) => a.phase)), summary: defaultSubtaskTitle(acts[0]), description: subtaskDescription(acts) };
+}
+
+// ---- Rascunho carregado no wizard ----
+// Atividades do rascunho em ordem (achatadas), cada uma com origin = índice da subtarefa do rascunho
+// de onde veio. Linhas novas no passo 2 ficam com origin null.
+export function flattenDraft(subtasks) {
+  return (subtasks ?? []).flatMap((s, i) => (s.activities ?? []).map((a) => ({ action: a.action, text: a.text, origin: i })));
+}
+
+export const DRAFT_CAT_GONE = 'o CAT do rascunho não está mais no catálogo';
+export const DRAFT_SIZE_GONE = 'o tamanho do rascunho não está mais no catálogo';
+
+// CAT e tamanho herdados de uma subtarefa do rascunho, conferidos no catálogo ([{ cat, size }]).
+// O que saiu do catálogo fica vazio, com aviso.
+function inherit(src, catalog) {
+  if (!src?.cat) return { cat: '', size: '', warning: '' };
+  const sizes = catalog.filter((i) => i.cat === src.cat).map((i) => i.size);
+  if (!sizes.length) return { cat: '', size: '', warning: DRAFT_CAT_GONE };
+  if (!src.size) return { cat: src.cat, size: '', warning: '' };
+  if (!sizes.includes(src.size)) return { cat: src.cat, size: '', warning: DRAFT_SIZE_GONE };
+  return { cat: src.cat, size: src.size, warning: '' };
+}
+
+// Proposta das subtarefas quando o passo 2 veio de um rascunho.
+// activities: [{ action, text, phase, origin }]; draft: subtarefas do rascunho [{ cat, size }];
+// catalog: itens do catálogo de UST [{ cat, size }]. A quantidade de subtarefas vem das horas.
+// - Mesma quantidade do rascunho, com toda atividade vinda dele, em ordem, e cada subtarefa do
+//   rascunho com pelo menos 1 atividade: usa o agrupamento do rascunho (exact = true).
+// - Senão: distribuição de hoje (proposeSubtasks), e cada subtarefa herda CAT e tamanho da subtarefa
+//   do rascunho de onde veio a sua 1ª atividade (sem origem: vazio).
+// Devolve { subtasks: [{ activities, phase, summary, description, cat, size, warning }], exact } ou { error }.
+export function proposeFromDraft(activities, totalMin, draft, catalog = []) {
+  const n = subtaskCount(totalMin);
+  if (activities.length < n) return { error: shortageMessage(totalMin, activities.length) };
+  const origins = activities.map((a) => (Number.isInteger(a.origin) ? a.origin : null));
+  let blocks = null;
+  if (n === draft.length && origins.every((o) => o !== null) && origins.every((o, i) => i === 0 || o >= origins[i - 1])) {
+    const groups = draft.map(() => []);
+    origins.forEach((o, i) => groups[o]?.push(i));
+    if (groups.every((g) => g.length) && isValidPartition(groups, activities.length)) blocks = groups;
+  }
+  const exact = Boolean(blocks);
+  if (!blocks) blocks = distributeActivities(activities.length, n);
+  return {
+    exact,
+    subtasks: blocks.map((idx, i) => ({
+      ...describeBlock(activities, idx),
+      ...inherit(exact ? draft[i] : draft[origins[idx[0]]], catalog),
+    })),
+  };
 }
 
 // O bloco de cada subtarefa precisa ser contíguo, em ordem, cobrindo todas as atividades e com

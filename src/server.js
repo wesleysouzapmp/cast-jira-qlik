@@ -122,7 +122,7 @@ function registerSupportRoutes(app, { audit, catalog, templates, users, db }) {
   const canEdit = (req, t) => canCreate(req) && (isAdmin(req) || (t.ownerId !== null && t.ownerId === req.user.id));
   const view = (req, t) => ({
     id: t.id, name: t.name, public: t.public, system: t.ownerId === null, ownerName: t.ownerName,
-    mine: t.ownerId === req.user.id, activities: t.activities, updatedAt: t.updatedAt, canEdit: canEdit(req, t),
+    mine: t.ownerId === req.user.id, subtasks: t.subtasks, updatedAt: t.updatedAt, canEdit: canEdit(req, t),
     usable: templates.isUsable(t, req.user),
   });
   const visibleTemplate = (req, id) => {
@@ -140,7 +140,9 @@ function registerSupportRoutes(app, { audit, catalog, templates, users, db }) {
   const checked = (fn) => (...args) => {
     try { return fn(...args); } catch (err) { if (err instanceof RangeError) throw new BadRequest(err.message); throw err; }
   };
-  const auditTemplate = (req, action, t) => auditWeb(audit, req, action, { templateId: t.id, name: t.name, public: t.public, activities: t.activities.length });
+  const auditTemplate = (req, action, t) => auditWeb(audit, req, action, {
+    templateId: t.id, name: t.name, public: t.public, subtasks: t.subtasks.length, activities: t.subtasks.reduce((n, x) => n + x.activities.length, 0),
+  });
 
   app.get('/api/support/items', handle((req, ctx) => {
     const opts = { onlyEpics: req.query.onlyEpics === '1' };
@@ -156,14 +158,14 @@ function registerSupportRoutes(app, { audit, catalog, templates, users, db }) {
     })));
     app.post('/api/support/templates', local(checked((req) => {
       if (!canCreate(req)) throw new Forbidden('Peça ao administrador para habilitar a criação de rascunhos.');
-      const t = templates.create(validateDraft(req.body), req.user.id);
+      const t = templates.create(validateDraft(req.body, catalogItems()), req.user.id);
       auditTemplate(req, 'support.template.create', t);
       return { template: view(req, t) };
     })));
     app.put('/api/support/templates/:id', local(checked((req) => {
       const t = visibleTemplate(req, String(req.params.id));
       if (!canEdit(req, t)) throw new Forbidden('Só o dono do rascunho ou o administrador pode alterá-lo.');
-      const out = templates.update(t.id, validateDraft(req.body));
+      const out = templates.update(t.id, validateDraft(req.body, catalogItems()));
       auditTemplate(req, 'support.template.update', out);
       return { template: view(req, out) };
     })));

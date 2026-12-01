@@ -62,11 +62,11 @@
         <span class="spacer"></span>
         <button id="btnNewTemplate" hidden>Novo rascunho</button>
       </div>
-      <p class="help">Cada rascunho é uma lista de atividades (Ação + Atividade executada) que preenche o passo Atividades do assistente. Não tem CAT, horas nem datas. Públicos: todos usam; privados: só quem criou.</p>
+      <p class="help">Cada rascunho é uma lista de subtarefas, cada uma com CAT e tamanho (opcionais) e as suas atividades (Ação + Atividade executada). No assistente, ele preenche o passo Atividades e sugere o agrupamento, o CAT e o tamanho das subtarefas (dá para trocar). Não tem horas nem datas. Públicos: todos usam; privados: só quem criou.</p>
       <p id="templatesNote" class="help reminder" hidden>Você pode usar os rascunhos, mas não criar nem alterar. Para isso, peça ao administrador para habilitar.</p>
       <div id="templatesError" class="error" hidden></div>
       <table class="small">
-        <thead><tr><th>Nome</th><th>Visibilidade</th><th>Dono</th><th>Atividades</th><th>Ações</th></tr></thead>
+        <thead><tr><th>Nome</th><th>Visibilidade</th><th>Dono</th><th>Subtarefas</th><th>Ações</th></tr></thead>
         <tbody id="templates"><tr><td colspan="5" class="muted">Carregando…</td></tr></tbody>
       </table>
     </section>
@@ -92,9 +92,9 @@
       <label>Nome <input type="text" id="tplName" maxlength="80"></label>
       <label class="inline"><input type="checkbox" id="tplPublic"> Público (todos os usuários veem e usam)</label>
     </div>
-    <p class="help">Até 60 atividades; cada atividade executada com 10 a 300 caracteres.</p>
+    <p class="help">Até 20 subtarefas e 50 atividades no total; cada subtarefa com ao menos uma atividade (10 a 300 caracteres). CAT e tamanho são opcionais e vêm do catálogo de UST.</p>
     <div id="tplItems"></div>
-    <div class="tk-tools"><button type="button" id="btnTplAdd">Adicionar atividade</button></div>
+    <div class="tk-tools"><button type="button" id="btnTplAdd">Adicionar subtarefa</button><span id="tplCount" class="muted"></span></div>
     <div id="tplError" class="error" hidden></div>
     <div class="actions">
       <span class="spacer"></span>

@@ -227,6 +227,25 @@ export const MIGRATIONS = [
       add.run(r.template_id, r.position, r.cat === 'CAT-105' ? 'Analisar' : 'Desenvolver', draftActivityFromTitle(r.summary));
     }
   },
+  // Rascunho vira uma lista ordenada de subtarefas (CAT e tamanho opcionais) com as atividades de
+  // cada uma. support_draft_activities.position continua sendo a ordem geral das atividades no
+  // rascunho; subtask = position da subtarefa dona. Conversão: cada atividade existente vira uma
+  // subtarefa própria, sem CAT nem tamanho.
+  (db) => {
+    db.exec(`
+    ALTER TABLE support_draft_activities ADD COLUMN subtask INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE support_draft_subtasks (
+      template_id TEXT NOT NULL REFERENCES support_templates(id) ON DELETE CASCADE,
+      position    INTEGER NOT NULL,
+      cat         TEXT,
+      size        TEXT CHECK (size IS NULL OR size IN ('P','M','G','Hora')),
+      PRIMARY KEY (template_id, position)
+    );
+    INSERT INTO support_draft_subtasks (template_id, position, cat, size)
+      SELECT template_id, position, NULL, NULL FROM support_draft_activities;
+    UPDATE support_draft_activities SET subtask = position;
+    `);
+  },
 ];
 
 // Título de um item de modelo antigo → texto da atividade: sem {EPICO} e sem separador sobrando.

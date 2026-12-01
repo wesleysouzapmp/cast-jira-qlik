@@ -167,3 +167,54 @@ test('migração 7: modelos viram rascunhos (Analisar para CAT-105, Desenvolver 
   assert.ok(draftActivityFromTitle('x').length >= 10);
   db.close();
 });
+
+test('migração 8: rascunho vira lista de subtarefas; cada atividade existente vira uma subtarefa sem CAT/tamanho', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { migrate } = await import('../src/db/migrations.js');
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec('CREATE TABLE schema_version (version INTEGER NOT NULL)');
+  for (const m of MIGRATIONS.slice(0, 7)) (typeof m === 'function' ? m(db) : db.exec(m));
+  db.prepare('INSERT INTO schema_version (version) VALUES (7)').run();
+  db.prepare("INSERT INTO support_templates (id, name, is_public, owner_id, created_at, updated_at) VALUES ('t1', 'Meu', 0, NULL, 1, 1)").run();
+  db.prepare("INSERT INTO support_templates (id, name, is_public, owner_id, created_at, updated_at) VALUES ('t2', 'Vazio', 1, NULL, 1, 1)").run();
+  const add = db.prepare('INSERT INTO support_draft_activities (template_id, position, action, activity) VALUES (?, ?, ?, ?)');
+  add.run('t1', 0, 'Analisar', 'o script SQL atual');
+  add.run('t1', 1, 'Desenvolver', 'a carga nova do painel');
+  add.run('t1', 2, 'Testar', 'a carga com dados reais');
+  migrate(db);
+  assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 8);
+  assert.equal(MIGRATIONS.length, 8);
+  const subs = db.prepare("SELECT position, cat, size FROM support_draft_subtasks WHERE template_id = 't1' ORDER BY position").all().map((r) => ({ ...r }));
+  assert.deepEqual(subs, [{ position: 0, cat: null, size: null }, { position: 1, cat: null, size: null }, { position: 2, cat: null, size: null }]);
+  const acts = db.prepare("SELECT position, subtask, action, activity FROM support_draft_activities WHERE template_id = 't1' ORDER BY position").all().map((r) => ({ ...r }));
+  assert.deepEqual(acts, [
+    { position: 0, subtask: 0, action: 'Analisar', activity: 'o script SQL atual' },
+    { position: 1, subtask: 1, action: 'Desenvolver', activity: 'a carga nova do painel' },
+    { position: 2, subtask: 2, action: 'Testar', activity: 'a carga com dados reais' },
+  ]);
+  // "Padrão" (sistema) também convertido; rascunho sem atividade fica sem subtarefa.
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM support_draft_subtasks WHERE template_id = 'padrao'").get().n, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM support_draft_subtasks WHERE template_id = 't2'").get().n, 0);
+  // Tamanho fora da lista é recusado; excluir o rascunho leva as subtarefas.
+  assert.throws(() => db.prepare("INSERT INTO support_draft_subtasks (template_id, position, cat, size) VALUES ('t1', 9, 'CAT-1', 'XG')").run(), /CHECK/);
+  db.prepare("DELETE FROM support_templates WHERE id = 't1'").run();
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM support_draft_subtasks WHERE template_id = 't1'").get().n, 0);
+  db.close();
+});
+
+test('migração 8: falha no meio desfaz tudo (roda na transação da migração)', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { migrate } = await import('../src/db/migrations.js');
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec('CREATE TABLE schema_version (version INTEGER NOT NULL)');
+  for (const m of MIGRATIONS.slice(0, 7)) (typeof m === 'function' ? m(db) : db.exec(m));
+  db.prepare('INSERT INTO schema_version (version) VALUES (7)').run();
+  // Tabela com o nome que a migração 8 cria: a migração falha e nada dela fica.
+  db.exec('CREATE TABLE support_draft_subtasks (x INTEGER)');
+  assert.throws(() => migrate(db));
+  assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 7);
+  assert.deepEqual(db.prepare('PRAGMA table_info(support_draft_activities)').all().map((c) => c.name), ['template_id', 'position', 'action', 'activity']);
+  db.close();
+});
