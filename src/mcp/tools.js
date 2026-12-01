@@ -18,7 +18,7 @@
 import { z } from 'zod';
 import { JiraError } from '../support/service.js';
 import { ScopeError, ConflictError } from '../worklog/service.js';
-import { closingPeriod, periodIndicators, parseDuration, rawDuration, addDays, hhmmToMin, DEFAULT_SCHEDULE } from '../worklog/time.js';
+import { closingPeriod, periodIndicators, parseDuration, rawDuration, addDays, hhmmToMin, DEFAULT_SCHEDULE, schedulePunches, punchesError } from '../worklog/time.js';
 import { localNow, summaryFor } from '../worklog/auto.js';
 
 const KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
@@ -321,21 +321,29 @@ function registerWriteTools({ server, user, jira, handler, record, previews, aut
   const ttlMin = Math.round(ttlMs / 60e3);
 
   // ---------- prévia e confirmação ----------
+  // batidas: lista par de HH:MM (início e fim de cada bloco). Sem ela, valem inicio/almoco_de/
+  // almoco_ate/fim, cada um com o padrão de DEFAULT_SCHEDULE.
   function parseSchedule(e) {
     if (e === null || typeof e !== 'object') throw new ToolError('Expediente inválido.');
-    const d = DEFAULT_SCHEDULE;
-    const s = {
-      start: checkHhmm(e.inicio ?? d.start, 'Início do expediente'),
-      lunchStart: checkHhmm(e.almoco_de ?? d.lunchStart, 'Início do almoço'),
-      lunchEnd: checkHhmm(e.almoco_ate ?? d.lunchEnd, 'Fim do almoço'),
-      end: checkHhmm(e.fim ?? d.end, 'Fim do expediente'),
-      dailyLimit: e.limite_diario === undefined ? d.dailyLimit : checkDuration(e.limite_diario, 'Limite diário', { min: 15, max: 1440 }),
-    };
-    const m = hhmmToMin;
-    if (!(m(s.start) < m(s.lunchStart) && m(s.lunchStart) <= m(s.lunchEnd) && m(s.lunchEnd) < m(s.end))) {
-      throw new ToolError('Expediente incoerente: precisa ser inicio < almoco_de ≤ almoco_ate < fim (padrão 08:00, 12:00, 13:00, 17:00).');
+    const dailyLimit = e.limite_diario === undefined ? DEFAULT_SCHEDULE.dailyLimit : checkDuration(e.limite_diario, 'Limite diário', { min: 15, max: 1440 });
+    let punches = e.batidas;
+    if (punches === undefined) {
+      const [d1, d2, d3, d4] = DEFAULT_SCHEDULE.punches;
+      const s = {
+        start: checkHhmm(e.inicio ?? d1, 'Início do expediente'),
+        lunchStart: checkHhmm(e.almoco_de ?? d2, 'Início do almoço'),
+        lunchEnd: checkHhmm(e.almoco_ate ?? d3, 'Fim do almoço'),
+        end: checkHhmm(e.fim ?? d4, 'Fim do expediente'),
+      };
+      const m = hhmmToMin;
+      if (!(m(s.start) < m(s.lunchStart) && m(s.lunchStart) <= m(s.lunchEnd) && m(s.lunchEnd) < m(s.end))) {
+        throw new ToolError('Expediente incoerente: precisa ser inicio < almoco_de ≤ almoco_ate < fim (padrão 08:00, 12:00, 13:00, 17:00), ou use batidas.');
+      }
+      punches = schedulePunches(s);
     }
-    return s;
+    const err = punchesError(punches);
+    if (err) throw new ToolError(`${err} Ex.: batidas ["07:00", "11:00"] ou ["07:00", "11:00", "12:00", "16:00"].`);
+    return { punches: [...punches], dailyLimit };
   }
 
   server.registerTool('gerar_previa', {
@@ -361,12 +369,13 @@ function registerWriteTools({ server, user, jira, handler, record, previews, aut
       de: dateArg('Data inicial'),
       ate: dateArg('Data final'),
       expediente: z.object({
+        batidas: z.array(z.string()).optional().describe('Batidas HH:MM em pares de início e fim, de 2 a 8, crescentes. Ex.: ["07:00", "11:00"] (sem almoço) ou ["07:00", "11:00", "12:00", "16:00"]. Quando informadas, inicio/almoco_de/almoco_ate/fim são ignorados.'),
         inicio: z.string().optional(),
         almoco_de: z.string().optional(),
         almoco_ate: z.string().optional(),
         fim: z.string().optional(),
         limite_diario: z.string().optional(),
-      }).optional().describe('Expediente (HH:MM) e limite diário; padrão 08:00, 12:00, 13:00, 17:00 e 8h.'),
+      }).optional().describe('Expediente: batidas (ou inicio/almoco_de/almoco_ate/fim, HH:MM) e limite diário; padrão 08:00–12:00 e 13:00–17:00, 8h.'),
     },
     annotations: READ_ONLY,
   }, handler(async ({ itens, de, ate, expediente }) => {

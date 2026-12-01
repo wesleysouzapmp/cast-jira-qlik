@@ -13,6 +13,7 @@ import { runQuick } from './support/quick.js';
 import { ConflictError, ScopeError } from './worklog/service.js';
 import { AiError } from './worklog/ai.js';
 import { createAccountResolver, AccountLookupError } from './worklog/targetUser.js';
+import { schedulePunches, punchesError } from './worklog/time.js';
 import { registerAuth } from './web/auth.js';
 import { registerAccount, defaultValidateAnthropicKey } from './web/account.js';
 import { registerAdmin } from './web/admin.js';
@@ -307,20 +308,27 @@ function checkHhmm(s, what) {
   return s;
 }
 
+// Expediente: { punches: ['07:00', '11:00', ...], dailyLimit } (batidas em pares de início e fim).
+// O formato antigo { start, lunchStart, lunchEnd, end } continua aceito e vira batidas.
 function parseSchedule(s) {
   if (!s || typeof s !== 'object') throw new BadRequest('Expediente não informado.');
-  const out = {
-    start: checkHhmm(s.start, 'Início do expediente'),
-    lunchStart: checkHhmm(s.lunchStart, 'Início do almoço'),
-    lunchEnd: checkHhmm(s.lunchEnd, 'Fim do almoço'),
-    end: checkHhmm(s.end, 'Fim do expediente'),
-    dailyLimit: s.dailyLimit,
-  };
-  if (!(toMin(out.start) < toMin(out.lunchStart) && toMin(out.lunchStart) <= toMin(out.lunchEnd) && toMin(out.lunchEnd) < toMin(out.end))) {
-    throw new BadRequest('Expediente incoerente: precisa ser início < almoço ≤ fim do almoço < fim.');
+  let punches = s.punches;
+  if (punches === undefined) {
+    const old = {
+      start: checkHhmm(s.start, 'Início do expediente'),
+      lunchStart: checkHhmm(s.lunchStart, 'Início do almoço'),
+      lunchEnd: checkHhmm(s.lunchEnd, 'Fim do almoço'),
+      end: checkHhmm(s.end, 'Fim do expediente'),
+    };
+    if (!(toMin(old.start) < toMin(old.lunchStart) && toMin(old.lunchStart) <= toMin(old.lunchEnd) && toMin(old.lunchEnd) < toMin(old.end))) {
+      throw new BadRequest('Expediente incoerente: precisa ser início < almoço ≤ fim do almoço < fim.');
+    }
+    punches = schedulePunches(old);
   }
-  if (!isInt(out.dailyLimit) || out.dailyLimit < 15 || out.dailyLimit > 1440) throw new BadRequest('Limite diário inválido (minutos, de 15 a 1440).');
-  return out;
+  const err = punchesError(punches);
+  if (err) throw new BadRequest(err);
+  if (!isInt(s.dailyLimit) || s.dailyLimit < 15 || s.dailyLimit > 1440) throw new BadRequest('Limite diário inválido (minutos, de 15 a 1440).');
+  return { punches: [...punches], dailyLimit: s.dailyLimit };
 }
 
 function parsePreview(body = {}) {

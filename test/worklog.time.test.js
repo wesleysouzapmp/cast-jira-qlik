@@ -161,3 +161,39 @@ test('rawDuration: mesmos formatos de parseDuration, sem arredondar; parseDurati
   assert.equal(parseDuration('1h 5'), parseDuration('1h 5m'));
   assert.equal(parseDuration('1h 10'), parseDuration('1h 10m'));
 });
+
+import { schedulePunches, punchesError } from '../src/worklog/time.js';
+
+const day = (punches, minutes) => distribute({ demands: [d(minutes)], from: '2026-11-09', to: '2026-11-09', schedule: { punches, dailyLimit: 600 }, busy: [] });
+
+test('batidas: 2 batidas viram um bloco só, sem almoço', () => {
+  const r = day(['07:00', '11:00'], 300);
+  assert.deepEqual(r.entries.map((e) => `${e.start} ${e.minutes}`), ['07:00 240']);
+  assert.deepEqual(r.unallocated.map((u) => u.minutes), [60]);
+});
+
+test('batidas: 6 batidas viram três blocos', () => {
+  const r = day(['07:00', '09:00', '10:00', '12:00', '13:00', '15:00'], 360);
+  assert.deepEqual(r.entries.map((e) => `${e.start} ${e.minutes}`), ['07:00 120', '10:00 120', '13:00 120']);
+});
+
+test('batidas: o formato antigo vira 4 batidas, ou 2 quando o almoço é vazio', () => {
+  assert.deepEqual(schedulePunches({ start: '08:00', lunchStart: '12:00', lunchEnd: '13:00', end: '17:00' }), ['08:00', '12:00', '13:00', '17:00']);
+  assert.deepEqual(schedulePunches({ start: '08:00', lunchStart: '12:00', lunchEnd: '12:00', end: '17:00' }), ['08:00', '17:00']);
+  assert.deepEqual(schedulePunches(DEFAULT_SCHEDULE), ['08:00', '12:00', '13:00', '17:00']);
+  const r = distribute({ demands: [d(480)], from: '2026-11-09', to: '2026-11-09', schedule: { start: '08:00', lunchStart: '12:00', lunchEnd: '13:00', end: '17:00', dailyLimit: 480 }, busy: [] });
+  assert.deepEqual(r.entries.map((e) => `${e.start} ${e.minutes}`), ['08:00 240', '13:00 240']);
+});
+
+test('batidas: recusa número ímpar, fora de ordem, fora do HH:MM e fora dos 15 min', () => {
+  assert.equal(punchesError(['07:00', '11:00']), null);
+  assert.equal(punchesError(['07:00', '11:00', '12:00', '16:00']), null);
+  assert.match(punchesError(['07:00', '11:00', '12:00']), /pares/);
+  assert.match(punchesError([]), /pares/);
+  assert.match(punchesError(Array.from({ length: 10 }, (_, i) => `${String(i + 8).padStart(2, '0')}:00`)), /pares/);
+  assert.match(punchesError('07:00'), /pares/);
+  assert.match(punchesError(['11:00', '07:00']), /Batida 2 \(07:00\) deve ser depois da batida 1 \(11:00\)/);
+  assert.match(punchesError(['07:00', '07:00']), /Batida 2/);
+  assert.match(punchesError(['07:00', '25:00']), /Batida 2 inválida/);
+  assert.match(punchesError(['07:10', '11:00']), /Batida 1 .*15/);
+});

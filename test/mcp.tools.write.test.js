@@ -248,6 +248,10 @@ test('gerar_previa valida entrada: horas, período e índice de comentário', as
   assert.match(exp.content[0].text, /Expediente incoerente/);
   const p = parse(await call(client, 'gerar_previa', { itens: [{ tarefa: 'QSENSE-1', horas: '1h' }], de: '2026-11-26', ate: '2026-11-26', expediente: { inicio: '09:00' } }));
   assert.equal(p.batidas[0].inicio, '09:00');
+  const sem = parse(await call(client, 'gerar_previa', { itens: [{ tarefa: 'QSENSE-1', horas: '5h' }], de: '2026-11-26', ate: '2026-11-26', expediente: { batidas: ['07:00', '11:00'] } }));
+  assert.deepEqual(sem.batidas.map((b) => `${b.inicio} ${b.minutos}`), ['07:00 240']);
+  const impar = await call(client, 'gerar_previa', { itens: [{ tarefa: 'QSENSE-1', horas: '1h' }], de: '2026-11-26', ate: '2026-11-26', expediente: { batidas: ['07:00', '11:00', '12:00'] } });
+  assert.equal(impar.isError, true);
   const idx = await call(client, 'confirmar_previa', { previa_id: p.previa_id, comentarios: [{ indice: 5, texto: 'x' }] });
   assert.equal(idx.isError, true);
   assert.match(idx.content[0].text, /índice 5/i);

@@ -216,7 +216,21 @@ test('worklog preview válido chega ao serviço', async () => {
   const { post } = await start({ worklogService: svc });
   const res = await post('/api/worklog/preview', okPreview);
   assert.equal(res.status, 200);
-  assert.deepEqual(calls[0], ['preview', okPreview]);
+  // O formato antigo chega ao serviço como batidas.
+  assert.deepEqual(calls[0], ['preview', { ...okPreview, schedule: { punches: ['08:00', '12:00', '13:00', '17:00'], dailyLimit: 480 } }]);
+});
+
+test('worklog preview aceita batidas (2 sem almoço) e recusa ímpar ou fora de ordem', async () => {
+  const { svc, calls } = fakeWorklog();
+  const { post } = await start({ worklogService: svc });
+  const two = { ...okPreview, schedule: { punches: ['07:00', '11:00'], dailyLimit: 240 } };
+  assert.equal((await post('/api/worklog/preview', two)).status, 200);
+  assert.deepEqual(calls[0][1].schedule, { punches: ['07:00', '11:00'], dailyLimit: 240 });
+  for (const punches of [['07:00', '11:00', '12:00'], ['11:00', '07:00'], ['07:00', '11:10'], 'x']) {
+    const res = await post('/api/worklog/preview', { ...okPreview, schedule: { punches, dailyLimit: 480 } });
+    assert.equal(res.status, 400, JSON.stringify(punches));
+  }
+  assert.equal(calls.length, 1);
 });
 
 test('worklog preview repassa horas por dia útil (perDay) e limita a 8h', async () => {

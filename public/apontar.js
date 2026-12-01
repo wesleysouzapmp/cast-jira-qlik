@@ -1,6 +1,6 @@
 // Tela "Apontar horas": monta as horas por tarefa, gera a prévia das batidas no servidor,
 // permite editar comentários e grava os worklogs. Texto do Jira/IA entra só por textContent.
-import { parseDuration, formatDuration, splitTotal, businessDays, DEFAULT_SCHEDULE } from '/lib/time.js';
+import { parseDuration, formatDuration, splitTotal, businessDays, DEFAULT_SCHEDULE, schedulePunches, punchesError, hhmmToMin, minToHhmm } from '/lib/time.js';
 import { setupAuto } from './auto.js';
 import { onlyWorkable, WORKABLE } from '/lib/taskFilter.js';
 import { splitByPercent, DEFAULT_PERCENT, PHASES } from '/lib/groupPlan.js';
@@ -46,12 +46,53 @@ function thisWeek() {
   return [isoLocal(monday), isoLocal(friday)];
 }
 
+// Batidas do expediente (pares de início e fim). O que estava salvo no formato antigo
+// (início, almoço, fim) vira batidas.
+function savedPunches(saved) {
+  try {
+    const p = Array.isArray(saved.punches) ? saved.punches : (saved.start ? schedulePunches(saved) : null);
+    if (p && !punchesError(p)) return p;
+  } catch { /* formato inválido */ }
+  return DEFAULT_SCHEDULE.punches;
+}
+
+const punchInputs = () => [...$('punches').querySelectorAll('input')];
+const punchValues = () => punchInputs().map((i) => i.value);
+
+// Monta `count` campos, mantendo os valores que já existem; os novos seguem o último, de hora em hora.
+function renderPunches(count, values = punchValues()) {
+  const vals = values.slice(0, count);
+  while (vals.length < count) {
+    const last = vals.length ? hhmmToMin(vals.at(-1) || '07:00') : 7 * 60 - 60;
+    vals.push(minToHhmm(Math.min(last + 60, 23 * 60 + 45)));
+  }
+  $('punches').replaceChildren(...vals.map((v, i) => {
+    const input = document.createElement('input');
+    Object.assign(input, { type: 'time', step: 900, value: v, id: `punch${i + 1}` });
+    input.addEventListener('change', checkPunches);
+    const label = document.createElement('label');
+    label.append(`Batida ${i + 1}${i % 2 ? ' (fim)' : ' (início)'}`, input);
+    return label;
+  }));
+  checkPunches();
+}
+
+function checkPunches() {
+  const err = punchesError(punchValues());
+  $('punchWarn').textContent = err ?? '';
+  $('punchWarn').hidden = !err;
+  return err;
+}
+
 function loadSchedule() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') ?? {}; } catch { /* sem storage */ }
-  const s = { ...DEFAULT_SCHEDULE, ...saved };
-  for (const k of ['start', 'lunchStart', 'lunchEnd', 'end']) $(k).value = s[k];
-  $('dailyLimit').value = formatDuration(s.dailyLimit);
+  const punches = savedPunches(saved);
+  $('punchCount').value = String(punches.length);
+  renderPunches(punches.length, punches);
+  $('punchCount').addEventListener('change', () => renderPunches(Number($('punchCount').value)));
+  const limit = Number.isInteger(saved.dailyLimit) && saved.dailyLimit >= 15 && saved.dailyLimit <= 1440 ? saved.dailyLimit : DEFAULT_SCHEDULE.dailyLimit;
+  $('dailyLimit').value = formatDuration(limit);
   const [from, to] = thisWeek();
   $('from').value = from;
   $('to').value = to;
@@ -60,7 +101,9 @@ function loadSchedule() {
 function readSchedule() {
   const dailyLimit = parseDuration($('dailyLimit').value);
   if (!dailyLimit) throw new Error('Limite por dia inválido (ex.: 8h).');
-  const s = { start: $('start').value, lunchStart: $('lunchStart').value, lunchEnd: $('lunchEnd').value, end: $('end').value, dailyLimit };
+  const err = checkPunches();
+  if (err) throw new Error(err);
+  const s = { punches: punchValues(), dailyLimit };
   try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch { /* sem storage */ }
   return s;
 }

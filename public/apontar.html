@@ -71,13 +71,17 @@
         <div class="grid-fields">
           <label>De<input type="date" id="from"></label>
           <label>Até<input type="date" id="to"></label>
-          <label>Início<input type="time" id="start" step="900"></label>
-          <label>Almoço de<input type="time" id="lunchStart" step="900"></label>
-          <label>Almoço até<input type="time" id="lunchEnd" step="900"></label>
-          <label>Fim<input type="time" id="end" step="900"></label>
+          <label>Batidas<select id="punchCount">
+            <option value="2">2 (sem intervalo)</option>
+            <option value="4">4</option>
+            <option value="6">6</option>
+            <option value="8">8</option>
+          </select></label>
           <label>Limite por dia<input id="dailyLimit" placeholder="8h"></label>
         </div>
-        <p class="help">Dias úteis de segunda a sexta. O que você já apontou no Jira no período é respeitado.</p>
+        <div class="grid-fields" id="punches" role="group" aria-label="Horários das batidas"></div>
+        <p id="punchWarn" class="warn-text" aria-live="polite" hidden></p>
+        <p class="help">As batidas vão em pares: início e fim de cada bloco de trabalho (ex.: 07:00–11:00 e 12:00–16:00). Dias úteis de segunda a sexta. O que você já apontou no Jira no período é respeitado.</p>
       </section>
 
       <div id="errorBox" class="error" hidden></div>

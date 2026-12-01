@@ -5,7 +5,10 @@
 export const STEP = 15;
 export const MAX_MINUTES = 200 * 60;
 export const TZ_OFFSET = '-0300';
-export const DEFAULT_SCHEDULE = { start: '08:00', lunchStart: '12:00', lunchEnd: '13:00', end: '17:00', dailyLimit: 480 };
+// Expediente: batidas em pares (início, fim) e limite diário em minutos. Cada par é uma janela de trabalho.
+export const DEFAULT_SCHEDULE = { punches: ['08:00', '12:00', '13:00', '17:00'], dailyLimit: 480 };
+export const MAX_PUNCHES = 8;
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 const round15 = (m) => Math.round(m / STEP) * STEP;
 const ceil15 = (m) => Math.ceil(m / STEP) * STEP;
@@ -49,6 +52,29 @@ export function splitTotal(totalMin, pctAnalise) {
 export const hhmmToMin = (s) => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
 export const minToHhmm = (n) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
 
+// Batidas do expediente. Aceita também o formato antigo { start, lunchStart, lunchEnd, end }:
+// vira 4 batidas, ou 2 quando o almoço é vazio (lunchStart = lunchEnd).
+export function schedulePunches(schedule) {
+  if (Array.isArray(schedule?.punches)) return schedule.punches;
+  const { start, lunchStart, lunchEnd, end } = schedule ?? {};
+  return lunchStart === lunchEnd ? [start, end] : [start, lunchStart, lunchEnd, end];
+}
+
+// Problema nas batidas (texto para o usuário) ou null: de 2 a MAX_PUNCHES, em número par,
+// HH:MM em múltiplos de 15 min e sempre crescentes.
+export function punchesError(punches) {
+  if (!Array.isArray(punches) || punches.length < 2 || punches.length > MAX_PUNCHES || punches.length % 2) {
+    return `Informe de 2 a ${MAX_PUNCHES} batidas, em pares (início e fim).`;
+  }
+  for (let i = 0; i < punches.length; i++) {
+    const p = punches[i];
+    if (typeof p !== 'string' || !HHMM_RE.test(p)) return `Batida ${i + 1} inválida (use HH:MM).`;
+    if (hhmmToMin(p) % STEP) return `Batida ${i + 1} deve ser múltipla de 15 min (ex.: 07:00, 07:15).`;
+    if (i > 0 && hhmmToMin(p) <= hhmmToMin(punches[i - 1])) return `Batida ${i + 1} (${p}) deve ser depois da batida ${i} (${punches[i - 1]}).`;
+  }
+  return null;
+}
+
 export function businessDays(from, to, holidays = new Set()) {
   const out = [];
   const end = new Date(`${to}T00:00:00Z`);
@@ -85,8 +111,9 @@ export const ANCHOR_SPAN_DAYS = 31;
 // - as demais dividem o que sobra de from..to, em ordem.
 // O limite diário conta os apontamentos já existentes (busy) e os gerados aqui.
 export function distribute({ demands, from, to, schedule = DEFAULT_SCHEDULE, busy = [], holidays = new Set() }) {
-  const s = { start: hhmmToMin(schedule.start), lunchStart: hhmmToMin(schedule.lunchStart), lunchEnd: hhmmToMin(schedule.lunchEnd), end: hhmmToMin(schedule.end) };
-  const base = [[s.start, s.lunchStart], [s.lunchEnd, s.end]];
+  const pm = schedulePunches(schedule).map(hhmmToMin);
+  const base = [];
+  for (let i = 0; i + 1 < pm.length; i += 2) base.push([pm[i], pm[i + 1]]);
   const active = demands.filter((x) => x.minutes > 0);
   const daily = active.filter((x) => x.perDay);
   const queue = active.filter((x) => !x.perDay).map((x) => ({ ...x, left: x.minutes, ...(x.from ? { until: addDays(x.from, ANCHOR_SPAN_DAYS - 1) } : {}) }));
