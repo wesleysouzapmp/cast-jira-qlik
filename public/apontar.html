@@ -33,99 +33,130 @@
   </div>
 
   <main class="page stack" id="apontarMain">
+    <h1 class="sr-only">Apontar horas</h1>
     <p class="help page-note">Indicadores e o calendário com as suas batidas estão em <a href="painel.html">Meus apontamentos</a>; lá, Shift+clique marca um período e abre esta tela com ele.</p>
 
-    <section class="panel" id="hoursPanel">
-      <h1>1. Horas por tarefa</h1>
-      <p class="help">Marque as tarefas e informe as horas (ex.: <code>1h 30m</code>, <code>1,5</code>, <code>90m</code>). Em “Dividir total”, informe o total do épico e o percentual de Análise.</p>
-      <p id="execNote" class="help reminder"></p>
-      <div id="epics"><p class="muted">Carregando…</p></div>
-      <div class="epic-block" id="looseBlock">
-        <div class="ep-row"><strong>Outras tarefas</strong><span class="muted">qualquer tarefa do Jira (exceto épicos); a estrela guarda nos favoritos</span></div>
-        <div class="actions">
-          <input id="looseKey" class="short" placeholder="ex.: SIJUD-123" aria-label="Chave da tarefa">
-          <button id="looseAdd">Adicionar</button>
-          <span id="looseMsg" class="muted"></span>
-        </div>
-        <div id="looseList"></div>
-      </div>
-    </section>
+    <div class="view-tabs" role="tablist" aria-label="Apontar horas">
+      <button type="button" role="tab" id="tabBtnLancar" aria-controls="tabLancar" aria-selected="true">Lançar horas</button>
+      <button type="button" role="tab" id="tabBtnAuto" aria-controls="tabAuto" aria-selected="false" tabindex="-1">Automáticos <span id="autoCount" class="badge ok" hidden></span></button>
+    </div>
 
-    <section class="panel" id="periodPanel">
-      <h1>2. Período e expediente</h1>
-      <div class="grid-fields">
-        <label>De<input type="date" id="from"></label>
-        <label>Até<input type="date" id="to"></label>
-        <label>Início<input type="time" id="start" step="900"></label>
-        <label>Almoço de<input type="time" id="lunchStart" step="900"></label>
-        <label>Almoço até<input type="time" id="lunchEnd" step="900"></label>
-        <label>Fim<input type="time" id="end" step="900"></label>
-        <label>Limite por dia<input id="dailyLimit" placeholder="8h"></label>
-      </div>
-      <div class="actions">
-        <span class="muted">Dias úteis de segunda a sexta. O que você já apontou no Jira no período é respeitado.</span>
-        <span class="spacer"></span>
+    <div role="tabpanel" id="tabLancar" aria-labelledby="tabBtnLancar" class="stack">
+      <ol class="steps" aria-label="Etapas">
+        <li id="stepInd1" aria-current="step"><span class="step-num">1</span>O que apontar</li>
+        <li id="stepInd2"><span class="step-num">2</span>Quando</li>
+        <li id="stepInd3"><span class="step-num">3</span>Prévia e confirmar</li>
+      </ol>
+
+      <section class="panel" id="hoursPanel" aria-labelledby="hoursTitle">
+        <h2 id="hoursTitle" class="step-title"><span class="step-num">1</span>O que apontar</h2>
+        <div class="choice-cards" role="radiogroup" aria-label="Como informar as horas">
+          <label class="choice-card">
+            <input type="radio" name="hourMode" id="modeTasks" value="tasks" checked>
+            <span class="choice-text"><span class="choice-title">Horas por tarefa</span><span class="choice-desc">Digito as horas de cada uma.</span></span>
+          </label>
+          <label class="choice-card">
+            <input type="radio" name="hourMode" id="modeSplit" value="split">
+            <span class="choice-text"><span class="choice-title">Dividir um total</span><span class="choice-desc">Informo o total do épico e divido entre as tarefas.</span></span>
+          </label>
+        </div>
+        <p class="help" id="helpTasks">Marque as tarefas e informe as horas (ex.: <code>1h 30m</code>, <code>1,5</code>, <code>90m</code>).</p>
+        <p class="help" id="helpSplit" hidden>Informe o total de cada épico, o dia e o percentual de Análise (ou de cada fase, no épico com agrupadora). As demais tarefas são apontadas em “Horas por tarefa”.</p>
+        <p id="execNote" class="help reminder"></p>
+        <div id="epics"><p class="muted">Carregando…</p></div>
+        <div class="epic-block" id="looseBlock">
+          <div class="ep-row"><strong>Outras tarefas</strong><span class="muted">qualquer tarefa do Jira (exceto épicos); a estrela guarda nos favoritos</span></div>
+          <div class="actions">
+            <input id="looseKey" class="short" placeholder="ex.: SIJUD-123" aria-label="Chave da tarefa">
+            <button id="looseAdd">Adicionar</button>
+            <span id="looseMsg" class="muted"></span>
+          </div>
+          <div id="looseList"></div>
+        </div>
+      </section>
+
+      <section class="panel" id="periodPanel" aria-labelledby="periodTitle">
+        <h2 id="periodTitle" class="step-title"><span class="step-num">2</span>Quando</h2>
+        <div class="grid-fields">
+          <label>De<input type="date" id="from"></label>
+          <label>Até<input type="date" id="to"></label>
+          <label>Início<input type="time" id="start" step="900"></label>
+          <label>Almoço de<input type="time" id="lunchStart" step="900"></label>
+          <label>Almoço até<input type="time" id="lunchEnd" step="900"></label>
+          <label>Fim<input type="time" id="end" step="900"></label>
+          <label>Limite por dia<input id="dailyLimit" placeholder="8h"></label>
+        </div>
+        <p class="help">Dias úteis de segunda a sexta. O que você já apontou no Jira no período é respeitado.</p>
+      </section>
+
+      <div id="errorBox" class="error" hidden></div>
+
+      <div class="step-footer" id="stepFooter">
+        <div class="step-footer-text">
+          <span id="stepSummary">Nada para apontar ainda</span>
+          <span id="stepWarn" class="warn-text" aria-live="polite"></span>
+        </div>
         <button id="btnPreview" class="primary">Gerar prévia</button>
       </div>
-    </section>
 
-    <section class="panel" id="autoPanel">
-      <h1>Apontamentos automáticos</h1>
-      <p class="help">Todo dia útil (sem fins de semana e feriados), no horário da regra, o app grava o apontamento sozinho — só enquanto estiver rodando. Dias perdidos (até 31 dias, nunca antes da data de início) são gravados quando ele voltar. Não duplica, não grava sobre outro apontamento seu e não muda status.</p>
-      <p id="autoBanner" class="bad" hidden></p>
-      <div class="grid-fields">
-        <label class="span2" title="Chave (SIJUD-27633) ou texto exato do título. Use {MM/AAAA} para o mês de cada dia.">Tarefa (chave ou texto)<input id="autoKey" placeholder="SIJUD-27633 ou Daily COSARQ - BI - {MM/AAAA}" maxlength="255"></label>
-        <label>Início<input type="time" id="autoStart"></label>
-        <label>Duração<input id="autoMinutes" placeholder="15m"></label>
-        <label title="Primeiro dia em que a regra vale; pode ser no passado (recupera até 31 dias) ou no futuro">Data de início<input type="date" id="autoSince"></label>
-        <label title="Último dia em que a regra vale. Vazio: sem fim">Data de fim<input type="date" id="autoUntil"></label>
-        <label class="span2">Comentário<input id="autoComment" placeholder="Participação na reunião diária." maxlength="500"></label>
-      </div>
-      <p id="autoHint" class="help" hidden></p>
-      <div class="actions">
-        <button id="autoSave" class="primary">Adicionar regra</button>
-        <button id="autoCancel" hidden>Cancelar edição</button>
-        <span id="autoMsg" class="muted"></span>
-        <span class="spacer"></span>
-        <label class="inline"><input type="checkbox" id="autoPaused"> Pausar todas</label>
-        <button id="autoRun" title="Executa agora o que estiver pendente">Rodar agora</button>
-      </div>
-      <div class="scroll-x">
-        <table class="small">
-          <thead><tr><th>Tarefa</th><th>Horário</th><th>Comentário</th><th>Vigência</th><th>Situação</th><th>Última execução</th><th>Próxima</th><th></th></tr></thead>
-          <tbody id="autoRules"></tbody>
-        </table>
-      </div>
-      <details>
-        <summary>Histórico</summary>
-        <div class="scroll-x">
-          <table class="small">
-            <thead><tr><th>Quando</th><th>Tarefa</th><th>Dia</th><th>Resultado</th><th>Detalhe</th></tr></thead>
-            <tbody id="autoHistory"></tbody>
+      <section class="panel" id="previewPanel" aria-labelledby="previewTitle" hidden>
+        <div class="actions">
+          <h2 id="previewTitle" class="step-title"><span class="step-num">3</span>Prévia e confirmar</h2>
+          <span class="spacer"></span>
+          <button id="btnAi" hidden>Gerar comentários com IA</button>
+          <button id="btnSubmit" class="primary">Confirmar apontamentos</button>
+        </div>
+        <div id="summary" class="help"></div>
+        <div id="unallocated" class="banner" hidden></div>
+        <div id="transitions" class="help"></div>
+        <div class="grid-wrap">
+          <table class="items">
+            <thead><tr><th>Tarefa</th><th>Data</th><th>Início</th><th>Duração</th><th>Comentário</th><th></th><th>Resultado</th></tr></thead>
+            <tbody id="previewRows"></tbody>
           </table>
         </div>
-      </details>
-    </section>
+      </section>
+    </div>
 
-    <div id="errorBox" class="error" hidden></div>
-
-    <section class="panel" id="previewPanel" hidden>
-      <div class="actions">
-        <h1>3. Prévia dos apontamentos</h1>
-        <span class="spacer"></span>
-        <button id="btnAi" hidden>Gerar comentários com IA</button>
-        <button id="btnSubmit" class="primary">Confirmar apontamentos</button>
-      </div>
-      <div id="summary" class="help"></div>
-      <div id="unallocated" class="banner" hidden></div>
-      <div id="transitions" class="help"></div>
-      <div class="grid-wrap">
-        <table class="items">
-          <thead><tr><th>Tarefa</th><th>Data</th><th>Início</th><th>Duração</th><th>Comentário</th><th></th><th>Resultado</th></tr></thead>
-          <tbody id="previewRows"></tbody>
-        </table>
-      </div>
-    </section>
+    <div role="tabpanel" id="tabAuto" aria-labelledby="tabBtnAuto" class="stack" hidden>
+      <section class="panel" id="autoPanel">
+        <h2>Apontamentos automáticos</h2>
+        <p class="help">Todo dia útil (sem fins de semana e feriados), no horário da regra, o app grava o apontamento sozinho — só enquanto estiver rodando. Dias perdidos (até 31 dias, nunca antes da data de início) são gravados quando ele voltar. Não duplica, não grava sobre outro apontamento seu e não muda status.</p>
+        <p id="autoBanner" class="bad" hidden></p>
+        <div class="grid-fields">
+          <label class="span2" title="Chave (SIJUD-27633) ou texto exato do título. Use {MM/AAAA} para o mês de cada dia.">Tarefa (chave ou texto)<input id="autoKey" placeholder="SIJUD-27633 ou Daily COSARQ - BI - {MM/AAAA}" maxlength="255"></label>
+          <label>Início<input type="time" id="autoStart"></label>
+          <label>Duração<input id="autoMinutes" placeholder="15m"></label>
+          <label title="Primeiro dia em que a regra vale; pode ser no passado (recupera até 31 dias) ou no futuro">Data de início<input type="date" id="autoSince"></label>
+          <label title="Último dia em que a regra vale. Vazio: sem fim">Data de fim<input type="date" id="autoUntil"></label>
+          <label class="span2">Comentário<input id="autoComment" placeholder="Participação na reunião diária." maxlength="500"></label>
+        </div>
+        <p id="autoHint" class="help" hidden></p>
+        <div class="actions">
+          <button id="autoSave" class="primary">Adicionar regra</button>
+          <button id="autoCancel" hidden>Cancelar edição</button>
+          <span id="autoMsg" class="muted"></span>
+          <span class="spacer"></span>
+          <label class="inline"><input type="checkbox" id="autoPaused"> Pausar todas</label>
+          <button id="autoRun" title="Executa agora o que estiver pendente">Rodar agora</button>
+        </div>
+        <div class="scroll-x">
+          <table class="small">
+            <thead><tr><th>Tarefa</th><th>Horário</th><th>Comentário</th><th>Vigência</th><th>Situação</th><th>Última execução</th><th>Próxima</th><th></th></tr></thead>
+            <tbody id="autoRules"></tbody>
+          </table>
+        </div>
+        <details>
+          <summary>Histórico</summary>
+          <div class="scroll-x">
+            <table class="small">
+              <thead><tr><th>Quando</th><th>Tarefa</th><th>Dia</th><th>Resultado</th><th>Detalhe</th></tr></thead>
+              <tbody id="autoHistory"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+    </div>
   </main>
 
 

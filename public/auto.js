@@ -105,6 +105,10 @@ function render(st) {
     ? 'Agendador desligado (AUTO_WORKLOG=off no .env ou token ausente): nada é gravado automaticamente.'
     : st.paused ? 'Todas as regras estão pausadas.' : '';
   state.rules = st.rules;
+  // Selo da aba "Automáticos": regras na situação "ativa" (some com o agendador pausado ou desligado).
+  const active = st.disabled || st.paused ? 0 : st.rules.filter((r) => r.enabled && !(r.until && r.until < todayIso())).length;
+  const count = $('autoCount');
+  if (count) { count.textContent = active === 1 ? '1 ativa' : `${active} ativas`; count.hidden = !active; }
   $('autoRules').replaceChildren(...(st.rules.length ? st.rules.map((r) => {
     const toggle = el('button', { title: r.enabled ? 'Pausar esta regra' : 'Ativar esta regra' }, r.enabled ? 'Pausar' : 'Ativar');
     toggle.addEventListener('click', () => save(r.id, { ...pick(r), enabled: !r.enabled }));

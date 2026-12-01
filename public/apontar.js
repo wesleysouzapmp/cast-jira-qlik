@@ -9,7 +9,9 @@ const WORKABLE_TEXT = WORKABLE.join(' ou ');
 const $ = (id) => document.getElementById(id);
 const MODEL_LABEL = { analise: 'Análise', implementacao: 'Implementação', avulsa: 'Avulsa' };
 const STORE_KEY = 'apontar.schedule';
-const state = { epics: [], allEpics: [], hidden: [], aiEnabled: false, entries: [], ui: new Map(), busy: false, loose: [], looseUi: { hours: {}, checked: {}, perDay: {} } };
+const TAB_KEY = 'apontar.tab';
+// mode: 'tasks' (Horas por tarefa) ou 'split' (Dividir um total), escolhido no passo 1.
+const state = { epics: [], allEpics: [], hidden: [], aiEnabled: false, entries: [], ui: new Map(), busy: false, loose: [], looseUi: { hours: {}, checked: {}, perDay: {} }, mode: 'tasks' };
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -116,6 +118,14 @@ function renderExecNote() {
     el('ul', {}, ...state.hidden.map((h) => el('li', {}, `${h.key} (${h.status || 'sem status'}) — épico ${h.epicKey}`)))));
 }
 
+function uiFor(e) {
+  const ui = state.ui.get(e.key) ?? { split: false, total: '', pct: 30, percents: { ...DEFAULT_PERCENT }, day: isoLocal(new Date()), hours: {}, checked: {}, perDay: {} };
+  state.ui.set(e.key, ui);
+  // O modo do passo 1 vale para todos os épicos: "Dividir um total" só nos que permitem.
+  ui.split = state.mode === 'split' && canSplit(e);
+  return ui;
+}
+
 function renderEpics() {
   renderLoose();
   renderExecNote();
@@ -124,24 +134,24 @@ function renderEpics() {
     box.replaceChildren(el('p', { class: 'muted' }, state.hidden.length
       ? `Nenhuma tarefa de apoio ${WORKABLE_TEXT}. Mude o status no Jira para apontar nela.`
       : 'Nenhum épico em aberto com tarefas de apoio. Crie as tarefas na página “Tarefas de apoio”.'));
+    updateSummary();
     return;
   }
-  box.replaceChildren(...state.epics.map((e) => {
-    const ui = state.ui.get(e.key) ?? { split: false, total: '', pct: 30, percents: { ...DEFAULT_PERCENT }, day: isoLocal(new Date()), hours: {}, checked: {}, perDay: {} };
-    state.ui.set(e.key, ui);
+  for (const e of state.epics) uiFor(e);
+  const shown = state.mode === 'split' ? state.epics.filter(canSplit) : state.epics;
+  if (!shown.length) {
+    box.replaceChildren(el('p', { class: 'muted' }, 'Nenhum épico permite dividir um total: é preciso ter agrupadora ou uma tarefa de Análise e uma de Implementação. Use “Horas por tarefa”.'));
+    updateSummary();
+    return;
+  }
+  box.replaceChildren(...shown.map((e) => {
+    const ui = state.ui.get(e.key);
     const head = el('div', { class: 'ep-row' },
       el('strong', {}, link(e.key, e.url), ` - ${e.summary}`),
       el('span', { class: 'badge' }, e.status));
-    // Dividir total (Análise/Implementação por percentual): épicos com exatamente uma tarefa de cada;
-    // as demais tarefas do épico continuam com horas por tarefa.
+    // Dividir um total (Análise/Implementação por percentual): épicos com exatamente uma tarefa de cada.
     // Épico com agrupadora: divide entre as subtarefas pelo percentual por fase (Parte 3).
-    const count = (m) => e.tasks.filter((t) => t.model === m).length;
     const byPhase = splitsByPhase(e);
-    const canSplit = byPhase || (count('analise') === 1 && count('implementacao') === 1);
-    const splitPair = byPhase ? (t) => Boolean(t.subtask) : (t) => t.model === 'analise' || t.model === 'implementacao';
-    if (!canSplit) ui.split = false;
-    const splitBox = el('input', { type: 'checkbox', checked: ui.split, disabled: !canSplit, title: byPhase ? 'Divide o total entre as subtarefas da agrupadora pelo percentual de cada fase; as demais tarefas seguem por tarefa.' : canSplit ? 'Divide o total entre a Análise e a Implementação; as demais tarefas seguem por tarefa.' : 'Só para épicos com agrupadora ou com uma tarefa de Análise e uma de Implementação; nos demais, aponte por tarefa.' });
-    splitBox.addEventListener('change', () => { ui.split = splitBox.checked; renderEpics(); });
 
     const taskRow = (t) => {
       const c = hoursControls(ui, t.key);
@@ -185,27 +195,32 @@ function renderEpics() {
       update();
       body = el('div', {},
         el('div', { class: 'task-row' }, el('label', { class: 'inline' }, 'Dia do apontamento', day), el('label', { class: 'inline' }, 'Total', total), ...(byPhase ? pcts : [el('label', { class: 'inline' }, '% Análise', pct)]), info),
-        el('div', { class: 'muted' }, 'Até 8h no dia, somando os apontamentos de outras tarefas; a sobra vai para o próximo dia útil.'),
-        ...e.tasks.filter((t) => !splitPair(t)).map(taskRow));
+        el('div', { class: 'muted' }, 'Até 8h no dia, somando os apontamentos de outras tarefas; a sobra vai para o próximo dia útil.'));
     } else {
       body = el('div', {}, ...e.tasks.map(taskRow));
     }
-    return el('div', { class: 'epic-block' }, head, el('label', { class: 'inline' }, splitBox, 'Dividir total entre as tarefas'), body);
+    return el('div', { class: 'epic-block' }, head, body);
   }));
+  updateSummary();
 }
 
 // Épico com agrupadora e subtarefas na lista: "Dividir total" usa o percentual por fase.
 const splitsByPhase = (e) => (e.groups?.length ?? 0) > 0 && e.tasks.some((t) => t.subtask);
+// Épicos que permitem "Dividir um total": com agrupadora, ou com uma tarefa de Análise e uma de Implementação.
+const canSplit = (e) => splitsByPhase(e)
+  || (e.tasks.filter((t) => t.model === 'analise').length === 1 && e.tasks.filter((t) => t.model === 'implementacao').length === 1);
 
 function readItems() {
   const items = [];
   for (const e of state.epics) {
     const ui = state.ui.get(e.key);
+    if (!ui) continue;
     const split = ui.split;
+    // Só entra o que está à vista no modo escolhido: em "Dividir um total", só os totais dos épicos;
+    // em "Horas por tarefa", só as horas de cada tarefa.
+    if (state.mode === 'split' && !split) continue;
     for (const t of e.tasks) {
-      // Com "Dividir total", Análise e Implementação (ou as subtarefas da agrupadora) vêm do total; as demais, por tarefa.
-      const byPhase = splitsByPhase(e);
-      if (split && (byPhase ? t.subtask : (t.model === 'analise' || t.model === 'implementacao'))) continue;
+      if (split) break;
       if (!ui.checked[t.key]) continue;
       const m = parseDuration(ui.hours[t.key]);
       if (!m) throw new Error(`${t.key}: informe as horas (ex.: 1h 30m).`);
@@ -240,8 +255,53 @@ function readItems() {
     if (lu.perDay[t.key] && m > 480) throw new Error(`${t.key}: no máximo 8h por dia útil.`);
     items.push({ taskKey: t.key, minutes: m, ...(lu.perDay[t.key] ? { perDay: true } : {}) });
   }
-  if (!items.length) throw new Error('Marque ao menos uma tarefa e informe as horas.');
+  if (!items.length) throw Object.assign(new Error(state.mode === 'split' ? 'Informe o total de ao menos um épico.' : 'Marque ao menos uma tarefa e informe as horas.'), { empty: true });
   return items;
+}
+
+// ---------- resumo do rodapé e etapas ----------
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// Etapa atual: 1 até haver o que apontar, 2 com horas informadas, 3 com a prévia aberta.
+function setStep(n) {
+  for (const i of [1, 2, 3]) {
+    const li = $(`stepInd${i}`);
+    li.classList.toggle('done', i < n);
+    if (i === n) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+  }
+}
+
+// Linha do rodapé: tarefas, horas e dias úteis do que será enviado na prévia, com um aviso
+// quando falta algo (as mesmas mensagens da validação) ou quando o total passa do limite por dia.
+function updateSummary() {
+  const sum = $('stepSummary');
+  const warn = $('stepWarn');
+  let items;
+  try { items = readItems(); } catch (e) {
+    sum.textContent = 'Nada para apontar ainda';
+    // Sem nada marcado ainda não é erro: o aviso só aparece quando algo informado está incompleto.
+    warn.textContent = e.empty ? '' : e.message;
+    setStep($('previewPanel').hidden ? 1 : 3);
+    return;
+  }
+  const days = periodBusinessDays();
+  const minutesOf = (i) => (i.perDay ? i.minutes * days : i.minutes);
+  const total = items.reduce((s, i) => s + minutesOf(i), 0);
+  const tasks = new Set(items.map((i) => i.taskKey)).size;
+  sum.textContent = `${plural(tasks, 'tarefa', 'tarefas')} · ${formatDuration(total)} em ${plural(days, 'dia útil', 'dias úteis')}`;
+  const limit = parseDuration($('dailyLimit').value);
+  const from = $('from').value;
+  const to = $('to').value;
+  // Itens com "Dia do apontamento" (Dividir um total) seguem o próprio dia; os demais vão no período.
+  const inPeriod = items.filter((i) => !i.startDate).reduce((s, i) => s + minutesOf(i), 0);
+  let msg = '';
+  if (!limit) msg = 'Limite por dia inválido (ex.: 8h).';
+  else if (!from || !to) msg = 'Informe o período (De e Até).';
+  else if (to < from) msg = 'O fim do período é antes do início.';
+  else if (inPeriod && !days) msg = 'O período não tem dias úteis.';
+  else if (inPeriod > days * limit) msg = `Passa do limite de ${formatDuration(limit)} por dia: ${formatDuration(inPeriod)} para ${plural(days, 'dia útil', 'dias úteis')} (cabem ${formatDuration(days * limit)}).`;
+  warn.textContent = msg;
+  setStep($('previewPanel').hidden ? 2 : 3);
 }
 
 // ---------- prévia ----------
@@ -291,6 +351,7 @@ function renderPreview(extra = {}) {
   }));
   $('btnSubmit').disabled = state.busy || !state.entries.some((x) => !x.result);
   $('btnAi').disabled = state.busy || !state.entries.length;
+  setStep(3);
 }
 
 function setBusy(b) {
@@ -309,6 +370,8 @@ async function preview() {
     state.entries = r.entries.map((x) => ({ ...x }));
     state.busy = false;
     renderPreview({ unallocated: r.unallocated, transitions: r.transitions });
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    $('previewPanel').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
   } catch (e) {
     showError(`Não foi possível gerar a prévia: ${e.message}`);
   } finally {
@@ -386,6 +449,7 @@ function renderLoose() {
   const box = $('looseList');
   if (!state.loose.length) {
     box.replaceChildren(el('p', { class: 'muted' }, 'Nenhuma tarefa avulsa. Informe a chave acima; marque a estrela para guardar nos favoritos.'));
+    updateSummary();
     return;
   }
   box.replaceChildren(...state.loose.map((t) => {
@@ -402,6 +466,7 @@ function renderLoose() {
       ...(t.available ? c.rest : [el('span', { class: 'bad' }, t.error)]),
       star, remove);
   }));
+  updateSummary();
 }
 
 async function addLoose() {
@@ -465,7 +530,66 @@ function setupPeriodInputs() {
   for (const id of ['from', 'to']) $(id).addEventListener('change', () => { refreshHolidays(); renderEpics(); });
 }
 
+// ---------- modo do passo 1 ----------
+function syncMode() {
+  state.mode = $('modeSplit').checked ? 'split' : 'tasks';
+  $('helpTasks').hidden = state.mode !== 'tasks';
+  $('helpSplit').hidden = state.mode !== 'split';
+}
+
+function setupMode() {
+  for (const id of ['modeTasks', 'modeSplit']) $(id).addEventListener('change', () => { syncMode(); renderEpics(); });
+  // O navegador pode restaurar o rádio marcado ao voltar para a página.
+  syncMode();
+  // Qualquer campo dos passos 1 e 2 atualiza o resumo do rodapé (os ouvintes dos próprios campos rodam antes).
+  for (const ev of ['input', 'change']) {
+    for (const id of ['hoursPanel', 'periodPanel']) $(id).addEventListener(ev, updateSummary);
+  }
+}
+
+// ---------- abas: Lançar horas / Automáticos ----------
+const TABS = [
+  { tab: 'tabBtnLancar', panel: 'tabLancar', name: 'lancar', hash: '' },
+  { tab: 'tabBtnAuto', panel: 'tabAuto', name: 'automaticos', hash: '#automaticos' },
+];
+
+function selectTab(name, { focus = false, remember = true } = {}) {
+  const current = TABS.find((t) => t.name === name) ?? TABS[0];
+  for (const t of TABS) {
+    const on = t === current;
+    $(t.tab).setAttribute('aria-selected', String(on));
+    $(t.tab).tabIndex = on ? 0 : -1;
+    $(t.panel).hidden = !on;
+  }
+  if (focus) $(current.tab).focus();
+  if (remember) { try { localStorage.setItem(TAB_KEY, current.name); } catch { /* sem storage */ } }
+  if (location.hash !== current.hash) history.replaceState(null, '', location.pathname + location.search + current.hash);
+}
+
+function setupTabs() {
+  TABS.forEach((t, i) => {
+    $(t.tab).addEventListener('click', () => selectTab(t.name));
+    $(t.tab).addEventListener('keydown', (ev) => {
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 }[ev.key];
+      if (next === undefined) return;
+      ev.preventDefault();
+      selectTab(TABS[(next + TABS.length) % TABS.length].name, { focus: true });
+    });
+  });
+  window.addEventListener('hashchange', () => selectTab(location.hash === '#automaticos' ? 'automaticos' : 'lancar'));
+  // #automaticos abre essa aba; um período vindo de "Meus apontamentos" (?from&to) abre Lançar horas;
+  // sem nada disso, a última aba usada.
+  const q = new URLSearchParams(location.search);
+  if (location.hash === '#automaticos') return selectTab('automaticos');
+  if (q.has('from') || q.has('to')) return selectTab('lancar', { remember: false });
+  let saved = null;
+  try { saved = localStorage.getItem(TAB_KEY); } catch { /* sem storage */ }
+  selectTab(saved === 'automaticos' ? 'automaticos' : 'lancar', { remember: false });
+}
+
 async function init() {
+  setupTabs();
+  setupMode();
   const config = await api('/api/config').catch(() => ({}));
   $('baseUrl').textContent = config.baseUrl ?? '';
   $('user').textContent = config.email ?? '';
@@ -477,6 +601,7 @@ async function init() {
   $('btnAi').addEventListener('click', aiComments);
   $('btnSubmit').addEventListener('click', submit);
   setupPeriodInputs();
+  updateSummary();
   $('looseAdd').addEventListener('click', addLoose);
   $('looseKey').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') addLoose(); });
   if (config.tokenConfigured) setupAuto();
