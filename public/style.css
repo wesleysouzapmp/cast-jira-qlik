@@ -333,8 +333,7 @@ td.nowrap { white-space: nowrap; }
 .task-row .muted { font-family: var(--mono); font-size: 12px; color: var(--faint); }
 input.short { width: 112px; }
 input.comment { width: 100%; min-width: 260px; }
-#looseBlock { margin-top: 4px; }
-#looseMsg.bad, .task-row .bad { color: var(--err); }
+.task-row .bad { color: var(--err); }
 #autoPanel details { margin-top: 12px; }
 #autoPanel .ok { color: var(--ok); font-weight: 500; }
 #autoPanel .bad, #autoBanner { color: var(--err); }

@@ -11,7 +11,7 @@ const MODEL_LABEL = { analise: 'Análise', implementacao: 'Implementação', avu
 const STORE_KEY = 'apontar.schedule';
 const TAB_KEY = 'apontar.tab';
 // mode: 'tasks' (Horas por tarefa) ou 'split' (Dividir um total), escolhido no passo 1.
-const state = { epics: [], allEpics: [], hidden: [], aiEnabled: false, entries: [], ui: new Map(), busy: false, loose: [], looseUi: { hours: {}, checked: {}, perDay: {} }, mode: 'tasks' };
+const state = { epics: [], allEpics: [], hidden: [], aiEnabled: false, entries: [], ui: new Map(), busy: false, mode: 'tasks' };
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -127,7 +127,6 @@ function uiFor(e) {
 }
 
 function renderEpics() {
-  renderLoose();
   renderExecNote();
   const box = $('epics');
   if (!state.epics.length) {
@@ -246,15 +245,6 @@ function readItems() {
       if (r.implementacao && byModel.implementacao) items.push({ taskKey: byModel.implementacao, minutes: r.implementacao, startDate: ui.day });
     }
   }
-  const lu = state.looseUi;
-  for (const t of state.loose) {
-    if (!lu.checked[t.key]) continue;
-    if (!t.available) throw new Error(`${t.key}: ${t.error}`);
-    const m = parseDuration(lu.hours[t.key]);
-    if (!m) throw new Error(`${t.key}: informe as horas (ex.: 1h 30m).`);
-    if (lu.perDay[t.key] && m > 480) throw new Error(`${t.key}: no máximo 8h por dia útil.`);
-    items.push({ taskKey: t.key, minutes: m, ...(lu.perDay[t.key] ? { perDay: true } : {}) });
-  }
   if (!items.length) throw Object.assign(new Error(state.mode === 'split' ? 'Informe o total de ao menos um épico.' : 'Marque ao menos uma tarefa e informe as horas.'), { empty: true });
   return items;
 }
@@ -307,8 +297,6 @@ function updateSummary() {
 // ---------- prévia ----------
 function taskInfo(key) {
   for (const e of state.epics) for (const t of e.tasks) if (t.key === key) return { task: t, epic: e };
-  const l = state.loose.find((t) => t.key === key);
-  if (l) return { task: { ...l, model: 'avulsa' }, epic: null };
   return null;
 }
 
@@ -439,85 +427,6 @@ async function loadTasks() {
   renderEpics();
 }
 
-// ---------- outras tarefas (avulsas) e favoritos ----------
-function looseMsg(text, bad = false) {
-  $('looseMsg').textContent = text;
-  $('looseMsg').className = bad ? 'bad' : 'muted';
-}
-
-function renderLoose() {
-  const box = $('looseList');
-  if (!state.loose.length) {
-    box.replaceChildren(el('p', { class: 'muted' }, 'Nenhuma tarefa avulsa. Informe a chave acima; marque a estrela para guardar nos favoritos.'));
-    updateSummary();
-    return;
-  }
-  box.replaceChildren(...state.loose.map((t) => {
-    const c = hoursControls(state.looseUi, t.key);
-    const star = el('button', { class: 'icon', title: t.favorite ? 'Tirar dos favoritos' : 'Guardar nos favoritos', 'aria-pressed': String(Boolean(t.favorite)) }, el('span', { class: t.favorite ? 'i i-star-fill' : 'i i-star', 'aria-hidden': 'true' }));
-    star.addEventListener('click', () => toggleFavorite(t));
-    const remove = el('button', { class: 'icon', title: 'Tirar da lista (não mexe nos favoritos)', 'aria-label': 'Tirar da lista' }, el('span', { class: 'i i-x', 'aria-hidden': 'true' }));
-    remove.addEventListener('click', () => { state.loose = state.loose.filter((x) => x !== t); delete state.looseUi.checked[t.key]; renderLoose(); });
-    if (!t.available) c.check.disabled = true;
-    return el('div', { class: `task-row${t.available ? '' : ' unavailable'}` },
-      c.check,
-      el('span', { class: 'task-name' }, t.url ? link(t.key, t.url) : t.key, t.summary ? ` - ${t.summary}` : ''),
-      t.status ? el('span', { class: 'badge' }, t.status) : null,
-      ...(t.available ? c.rest : [el('span', { class: 'bad' }, t.error)]),
-      star, remove);
-  }));
-  updateSummary();
-}
-
-async function addLoose() {
-  const key = $('looseKey').value.trim().toUpperCase();
-  if (!key) return;
-  if (state.loose.some((t) => t.key === key)) { looseMsg(`${key} já está na lista.`); return; }
-  if (state.epics.some((e) => e.tasks.some((t) => t.key === key))) { looseMsg(`${key} é uma tarefa de apoio; use a lista acima.`, true); return; }
-  const off = state.hidden.find((h) => h.key === key);
-  if (off) { looseMsg(`${key} é uma tarefa de apoio em ${off.status}; mude para Em Execução no Jira para apontar nela.`, true); return; }
-  $('looseAdd').disabled = true;
-  looseMsg('Consultando o Jira…');
-  try {
-    const { task } = await api(`/api/worklog/lookup?key=${encodeURIComponent(key)}`);
-    if (!task.available) { looseMsg(task.error, true); return; }
-    state.loose.push({ ...task, favorite: false });
-    state.looseUi.checked[key] = true;
-    $('looseKey').value = '';
-    looseMsg('');
-    renderLoose();
-    document.getElementById(`hours-${key}`)?.focus();
-  } catch (e) {
-    looseMsg(e.message, true);
-  } finally {
-    $('looseAdd').disabled = false;
-  }
-}
-
-async function toggleFavorite(t) {
-  try {
-    if (t.favorite) {
-      const res = await fetch(`/api/worklog/favorites/${encodeURIComponent(t.key)}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
-    } else await api('/api/worklog/favorites', { key: t.key });
-    t.favorite = !t.favorite;
-    looseMsg(t.favorite ? `${t.key} guardada nos favoritos.` : `${t.key} saiu dos favoritos.`);
-  } catch (e) {
-    looseMsg(`Favoritos: ${e.message}`, true);
-  }
-  renderLoose();
-}
-
-async function loadFavorites() {
-  try {
-    const { favorites } = await api('/api/worklog/favorites');
-    for (const f of favorites) if (!state.loose.some((t) => t.key === f.key)) state.loose.push({ ...f, favorite: true });
-  } catch (e) {
-    looseMsg(`Não foi possível carregar os favoritos: ${e.message}`, true);
-  }
-  renderLoose();
-}
-
 // Período e expediente: De/Até podem vir de "Meus apontamentos" (?from=AAAA-MM-DD&to=AAAA-MM-DD).
 function setupPeriodInputs() {
   const q = new URLSearchParams(location.search);
@@ -602,10 +511,8 @@ async function init() {
   $('btnSubmit').addEventListener('click', submit);
   setupPeriodInputs();
   updateSummary();
-  $('looseAdd').addEventListener('click', addLoose);
-  $('looseKey').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') addLoose(); });
   if (config.tokenConfigured) setupAuto();
-  if (config.tokenConfigured) await Promise.all([loadTasks(), loadFavorites()]);
+  if (config.tokenConfigured) await loadTasks();
 }
 
 init();
