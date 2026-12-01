@@ -246,3 +246,13 @@ test('troca para outro usuário: confere a atribuição com o accountId escolhid
   const own2 = await calc.changeSizes({ changes: [{ key: 'Q-1', size: 'P' }], catalog: CATALOG });
   assert.match(own2.results[0].error, /não está atribuída a você/);
 });
+
+test('análise esconde as agrupadoras (CAT-87) e a troca recusa mexer nelas', async () => {
+  const { calc } = fake({ issues: [task('Q-1', 'CAT-105', 'P', 1), task('Q-87', 'CAT-87', null, 0)] });
+  const r = await calc.sizeAnalysis({ from: '2026-10-21', to: '2026-11-20', catalog: CATALOG });
+  assert.deepEqual(r.tasks.map((t) => t.key), ['Q-1']);
+  const out = await calc.changeSizes({ changes: [{ key: 'Q-87', size: 'M', cat: 'CAT-105' }], catalog: CATALOG });
+  const res = out.results ?? out;
+  assert.equal(res[0].status, 'error');
+  assert.match(res[0].error, /agrupadora/i);
+});

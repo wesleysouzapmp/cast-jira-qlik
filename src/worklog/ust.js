@@ -7,6 +7,7 @@ import { QSENSE } from '../support/models.js';
 import { JiraError, jiraMessage } from '../support/service.js';
 import { catOf, normSize, ustOf } from '../shared/ustCatalog.js';
 import { optionText, sizeFieldIn, pickOption, pickCatOption } from '../support/jiraFields.js';
+import { GROUP_CAT } from '../shared/groupPlan.js';
 
 const round2 = (n) => Math.round(n * 100) / 100;
 const shiftDay = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
@@ -156,7 +157,8 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
       + ` OR (created >= "${from}" AND created < "${nextDay(to)}")`
       + ` OR (statusCategoryChangedDate >= "${from}" AND statusCategoryChangedDate < "${nextDay(to)}"))`;
     const issues = await search(`assignee = ${who} AND cf[${catNum}] is not EMPTY AND ${inPeriod} ORDER BY key`, ['summary', 'status', 'timespent', catField, field.id]);
-    const tasks = issues.map((i) => {
+    // Agrupadoras (CAT-87) não são contabilizadas: ficam fora desta tela.
+    const tasks = issues.filter((i) => catOf(optionText(i.fields?.[catField])) !== GROUP_CAT).map((i) => {
       const d = describeTask(i, field, catalog);
       const hours = round2((i.fields?.timespent ?? 0) / 3600);
       return {
@@ -207,6 +209,7 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
       const d = describeTask(issue, field, catalog);
       const toCat = newCat ?? d.cat;
       const base = { key, fromCat: d.cat, toCat, from: d.size, to: size, ustBefore: d.ust };
+      if (d.cat === GROUP_CAT) { results.push({ ...base, status: 'error', error: 'É a tarefa agrupadora (CAT-87); ela não tem tamanho nem é contabilizada.' }); continue; }
       if (issue.fields?.assignee?.accountId !== expected) { results.push({ ...base, status: 'error', error: notMine }); continue; }
       // Mudou no Jira desde que a tela carregou: não grava.
       if (fromCat !== undefined && (d.cat ?? '') !== fromCat) {
