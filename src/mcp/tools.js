@@ -18,7 +18,7 @@
 import { z } from 'zod';
 import { JiraError } from '../support/service.js';
 import { ScopeError, ConflictError } from '../worklog/service.js';
-import { closingPeriod, periodIndicators, parseDuration, addDays, hhmmToMin, DEFAULT_SCHEDULE } from '../worklog/time.js';
+import { closingPeriod, periodIndicators, parseDuration, rawDuration, addDays, hhmmToMin, DEFAULT_SCHEDULE } from '../worklog/time.js';
 import { localNow, summaryFor } from '../worklog/auto.js';
 
 const KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
@@ -71,17 +71,10 @@ function checkKey(s, what = 'Chave de tarefa') {
   return key;
 }
 
-// Minutos exatos de uma duração em texto, sem arredondar (mesmos formatos de parseDuration:
-// "1:30", "1,5", "2h", "1h 30m", "45m"/"45min"); null se o formato não for reconhecido.
-function rawMinutes(text) {
-  if (typeof text !== 'string') return null;
-  const s = text.trim().toLowerCase();
-  let m;
-  if ((m = s.match(/^(\d+):([0-5]\d)$/))) return Number(m[1]) * 60 + Number(m[2]);
-  if ((m = s.match(/^(\d+(?:[.,]\d+)?)$/))) return Number(m[1].replace(',', '.')) * 60;
-  if ((m = s.match(/^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?$/)) && (m[1] || m[2])) return Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0);
-  return null;
-}
+// Minutos exatos de uma duração em texto, sem arredondar: o mesmo leitor das telas (rawDuration,
+// base de parseDuration: "1:30", "1,5", "2h", "1h 30m", "1h30", "45m"/"45min"); null se o formato
+// não for reconhecido. Aqui não há arredondamento: checkBlocks exige blocos exatos de 15 min.
+const rawMinutes = rawDuration;
 
 // Duração em blocos exatos de 15 min (como a tela: nada é arredondado em silêncio) ou ToolError.
 function checkBlocks(text, what) {

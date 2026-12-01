@@ -231,6 +231,12 @@ test('gerar_previa valida entrada: horas, período e índice de comentário', as
   const longo = await call(client, 'gerar_previa', { itens: [{ tarefa: 'QSENSE-1', horas: '1h' }], de: '2026-11-01', ate: '2026-12-02' });
   assert.equal(longo.isError, true, '32 dias');
   assert.match(longo.content[0].text, /no máximo 31 dias/);
+  // Mesmos formatos das telas (parseDuration): "1h30" sem o "m"; quebrado continua recusado.
+  const semM = await call(client, 'gerar_previa', { itens: [{ tarefa: 'QSENSE-1', horas: '1h30' }], de: '2026-11-26', ate: '2026-11-26' });
+  assert.ok(!semM.isError, semM.content[0].text);
+  const quebrado2 = await call(client, 'gerar_previa', { itens: [{ tarefa: 'QSENSE-1', horas: '1h 10' }], de: '2026-11-26', ate: '2026-11-26' });
+  assert.equal(quebrado2.isError, true);
+  assert.match(quebrado2.content[0].text, /blocos de 15 min/);
   const quebrado = await call(client, 'gerar_previa', { itens: [{ tarefa: 'QSENSE-1', horas: '1h 10m' }], de: '2026-11-26', ate: '2026-11-26' });
   assert.equal(quebrado.isError, true);
   assert.match(quebrado.content[0].text, /blocos de 15 min, ex\.: 1h 15m/);

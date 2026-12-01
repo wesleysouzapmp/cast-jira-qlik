@@ -246,6 +246,29 @@ export const MIGRATIONS = [
     UPDATE support_draft_activities SET subtask = position;
     `);
   },
+  // Complemento da 8: a subtarefa convertida de um item de modelo antigo (o "Padrão" e os demais)
+  // recebe o CAT e o tamanho do item, só onde estão vazios. Vale só se a subtarefa ainda é a que a
+  // conversão criou (uma atividade, com a ação e o texto vindos daquele item) e se o item tem CAT
+  // no formato CAT-nnn (CAT-87, da agrupadora, fica de fora). O tamanho só entra se o CAT da
+  // subtarefa ficar igual ao do item.
+  (db) => {
+    const rows = db.prepare(`SELECT s.template_id, s.position, s.cat, s.size, i.cat AS item_cat, i.size AS item_size, i.summary
+      FROM support_draft_subtasks s
+      JOIN support_template_items i ON i.template_id = s.template_id AND i.position = s.position
+      WHERE s.cat IS NULL OR s.size IS NULL`).all();
+    const acts = db.prepare('SELECT action, activity FROM support_draft_activities WHERE template_id = ? AND subtask = ?');
+    const set = db.prepare('UPDATE support_draft_subtasks SET cat = ?, size = ? WHERE template_id = ? AND position = ?');
+    for (const r of rows) {
+      const cat = String(r.item_cat ?? '').trim().toUpperCase();
+      if (!/^CAT-\d{1,6}$/.test(cat) || cat === 'CAT-87' || !['P', 'M', 'G', 'Hora'].includes(r.item_size)) continue;
+      const list = acts.all(r.template_id, r.position);
+      const action = r.item_cat === 'CAT-105' ? 'Analisar' : 'Desenvolver';
+      if (list.length !== 1 || list[0].action !== action || list[0].activity !== draftActivityFromTitle(r.summary)) continue;
+      const newCat = r.cat ?? cat;
+      const newSize = r.size ?? (newCat === cat ? r.item_size : null);
+      set.run(newCat, newSize, r.template_id, r.position);
+    }
+  },
 ];
 
 // Título de um item de modelo antigo → texto da atividade: sem {EPICO} e sem separador sobrando.

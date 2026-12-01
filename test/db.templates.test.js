@@ -21,15 +21,15 @@ const act = (text, action = 'Desenvolver') => ({ action, text });
 // Rascunho de uma subtarefa só, sem CAT/tamanho.
 const one = (...acts) => [{ cat: null, size: null, activities: acts }];
 
-test('rascunho "Padrão" (migrações 7 e 8): cada atividade vinda dos itens antigos é uma subtarefa sem CAT; itens antigos seguem legíveis', () => {
+test('rascunho "Padrão" (migrações 7, 8 e 9): cada atividade vinda dos itens antigos é uma subtarefa com o CAT e o tamanho do item; itens antigos seguem legíveis', () => {
   const { templates } = setup();
   const t = templates.get(SYSTEM_TEMPLATE_ID);
   assert.equal(t.name, 'Padrão');
   assert.equal(t.public, true);
   assert.equal(t.ownerId, null);
   assert.deepEqual(t.subtasks, [
-    { cat: null, size: null, activities: [{ action: 'Analisar', text: 'Analise da demanda' }] },
-    { cat: null, size: null, activities: [{ action: 'Desenvolver', text: 'Implementação da demanda' }] },
+    { cat: 'CAT-105', size: 'M', activities: [{ action: 'Analisar', text: 'Analise da demanda' }] },
+    { cat: 'CAT-166', size: 'P', activities: [{ action: 'Desenvolver', text: 'Implementação da demanda' }] },
   ]);
   assert.equal(t.activities, undefined);
   const [a, i] = MODELS;
@@ -107,14 +107,10 @@ test('usable: público ou próprio (o admin vê os privados alheios, mas não os
   assert.equal(templates.isUsable(templates.get('padrao'), { id: ana.id, role: 'admin' }), true);
 });
 
-test('usuário: chave "pode criar modelos" desligada por padrão', () => {
+test('usuário: sem a chave "pode criar modelos" (só o admin cria rascunhos)', () => {
   const { users, bia } = setup();
-  assert.equal(users.byId(bia.id).canCreateTemplates, false);
-  users.setCanCreateTemplates(bia.id, true);
-  assert.equal(users.byId(bia.id).canCreateTemplates, true);
-  assert.equal(users.list().find((u) => u.id === bia.id).canCreateTemplates, true);
-  users.setCanCreateTemplates(bia.id, false);
-  assert.equal(users.byId(bia.id).canCreateTemplates, false);
+  assert.equal('canCreateTemplates' in users.byId(bia.id), false);
+  assert.equal(users.setCanCreateTemplates, undefined);
 });
 
 test('fases das subtarefas (support_subtasks): grava, relê em lote e regrava', () => {

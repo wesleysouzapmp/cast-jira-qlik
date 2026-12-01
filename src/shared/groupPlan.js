@@ -170,6 +170,24 @@ export function proposeFromDraft(activities, totalMin, draft, catalog = []) {
   };
 }
 
+// Passo 4 refeito (horas, atividades ou rascunho mudaram): o CAT/tamanho que a pessoa escolheu à
+// mão fica, por posição; o resto vem da proposta nova (do rascunho ou vazio). Editar o CAT leva o
+// tamanho junto (o tamanho foi escolhido para aquele CAT). Tamanho editado sozinho só fica se o CAT
+// resultante é o mesmo com que foi escolhido; senão volta a vir da proposta (e deixa de contar como
+// editado). Campo editado não mostra aviso do rascunho.
+// proposed: [{ cat, size, warning }]; previous: [{ cat, size, catEdited, sizeEdited }] (o passo 4 de antes).
+export function keepEditedPicks(proposed, previous = []) {
+  return proposed.map((p, i) => {
+    const old = previous[i];
+    const catEdited = Boolean(old?.catEdited);
+    const cat = catEdited ? old.cat : p.cat;
+    const sizeEdited = Boolean(old?.sizeEdited) && (catEdited || old.cat === cat);
+    const size = catEdited || sizeEdited ? old.size : p.size;
+    const warning = catEdited || (sizeEdited && p.warning === DRAFT_SIZE_GONE) ? '' : p.warning ?? '';
+    return { ...p, cat, size, warning, catEdited, sizeEdited };
+  });
+}
+
 // O bloco de cada subtarefa precisa ser contíguo, em ordem, cobrindo todas as atividades e com
 // pelo menos 1 atividade por subtarefa (mover só entre vizinhas mantém isso).
 export function isValidPartition(blocks, count) {

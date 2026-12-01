@@ -183,8 +183,8 @@ test('migração 8: rascunho vira lista de subtarefas; cada atividade existente 
   add.run('t1', 1, 'Desenvolver', 'a carga nova do painel');
   add.run('t1', 2, 'Testar', 'a carga com dados reais');
   migrate(db);
-  assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 8);
-  assert.equal(MIGRATIONS.length, 8);
+  assert.equal(db.prepare('SELECT version FROM schema_version').get().version, MIGRATIONS.length);
+  assert.ok(MIGRATIONS.length >= 8);
   const subs = db.prepare("SELECT position, cat, size FROM support_draft_subtasks WHERE template_id = 't1' ORDER BY position").all().map((r) => ({ ...r }));
   assert.deepEqual(subs, [{ position: 0, cat: null, size: null }, { position: 1, cat: null, size: null }, { position: 2, cat: null, size: null }]);
   const acts = db.prepare("SELECT position, subtask, action, activity FROM support_draft_activities WHERE template_id = 't1' ORDER BY position").all().map((r) => ({ ...r }));
@@ -216,5 +216,39 @@ test('migração 8: falha no meio desfaz tudo (roda na transação da migração
   assert.throws(() => migrate(db));
   assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 7);
   assert.deepEqual(db.prepare('PRAGMA table_info(support_draft_activities)').all().map((c) => c.name), ['template_id', 'position', 'action', 'activity']);
+  db.close();
+});
+
+test('migração 9: subtarefas convertidas dos itens antigos recebem o CAT e o tamanho do item (só onde estão vazios)', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { migrate } = await import('../src/db/migrations.js');
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec('CREATE TABLE schema_version (version INTEGER NOT NULL)');
+  for (const m of MIGRATIONS.slice(0, 6)) (typeof m === 'function' ? m(db) : db.exec(m));
+  db.prepare('INSERT INTO schema_version (version) VALUES (6)').run();
+  const tpl = (id) => db.prepare("INSERT INTO support_templates (id, name, is_public, owner_id, created_at, updated_at) VALUES (?, ?, 0, NULL, 1, 1)").run(id, id);
+  const item = db.prepare('INSERT INTO support_template_items (template_id, position, cat, size, summary, description) VALUES (?, ?, ?, ?, ?, ?)');
+  tpl('t1'); // convertido e intocado
+  item.run('t1', 0, 'CAT-105', 'G', 'Diagnóstico da demanda {EPICO}', '');
+  item.run('t1', 1, 'CAT-200', 'Hora', 'Revisar o painel publicado {EPICO}', '');
+  tpl('t2'); // convertido e depois editado (atividade trocada): não recebe nada
+  item.run('t2', 0, 'CAT-166', 'P', 'Script de carga {EPICO}', '');
+  tpl('t3'); // item com CAT-87 (agrupadora) ou fora do padrão: não recebe
+  item.run('t3', 0, 'CAT-87', 'P', 'Agrupadora antiga {EPICO}', '');
+  item.run('t3', 1, 'xyz', 'M', 'Algo estranho {EPICO}', '');
+  // Roda até a 8 e simula as edições feitas depois dela.
+  const { MIGRATIONS: all } = await import('../src/db/migrations.js');
+  for (const m of all.slice(6, 8)) m(db);
+  db.prepare('UPDATE schema_version SET version = 8').run();
+  db.prepare("UPDATE support_draft_activities SET activity = 'outra atividade qualquer' WHERE template_id = 't2'").run();
+  db.prepare("UPDATE support_draft_subtasks SET cat = 'CAT-105' WHERE template_id = 't1' AND position = 1").run(); // já preenchido: fica
+  migrate(db);
+  assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 9);
+  const subs = (id) => db.prepare('SELECT position, cat, size FROM support_draft_subtasks WHERE template_id = ? ORDER BY position').all(id).map((r) => ({ ...r }));
+  assert.deepEqual(subs('padrao'), [{ position: 0, cat: 'CAT-105', size: 'M' }, { position: 1, cat: 'CAT-166', size: 'P' }]);
+  assert.deepEqual(subs('t1'), [{ position: 0, cat: 'CAT-105', size: 'G' }, { position: 1, cat: 'CAT-105', size: null }]);
+  assert.deepEqual(subs('t2'), [{ position: 0, cat: null, size: null }]);
+  assert.deepEqual(subs('t3'), [{ position: 0, cat: null, size: null }, { position: 1, cat: null, size: null }]);
   db.close();
 });

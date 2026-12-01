@@ -13,6 +13,9 @@
 //   o erro) e Tamanho P/M/G/Hora; teste@local começa sem "Pode criar modelos" (ligue em Usuários).
 // - Parte 3: BI-3100 já tem agrupadora (QSENSE-6000, CAT-87) com a subtarefa QSENSE-6001; o tipo
 //   subtarefa (10010) aparece no createmeta do QSENSE com Item do Catálogo e Tamanho.
+// - Tamanhos e UST do admin por outro usuário: no Jira do admin, QSENSE-7101/7102 estão atribuídas a
+//   teste@local (accountId guardado no app) e QSENSE-7201 a terceiro@local (usuário do app sem token:
+//   o accountId vem da busca /user/search pelo e-mail, com o token do admin).
 // - "Gerar com IA" fica desligado (nenhuma chave Anthropic; a validação de chave sempre recusa).
 import { randomBytes } from 'node:crypto';
 import { createApp } from '../src/server.js';
@@ -77,6 +80,8 @@ const subtask = (key, parent, summary, size) => ({ key, fields: {
   customfield_10104: { id: '11927', value: 'Business Intelligence', child: { id: '12200', value: 'CAT-200 - Revisar painel do Qlik Sense' } },
   customfield_10300: { value: size },
 } });
+// Tarefa atribuída a outra pessoa, com horas (timespent) já lançadas por ela.
+const assigned = (i, accountId, hours) => ({ ...i, fields: { ...i.fields, assignee: { accountId }, timespent: hours * 3600 } });
 const SIZE_OPTIONS = [{ id: '701', value: 'P' }, { id: '702', value: 'M' }, { id: '703', value: 'G' }, { id: '704', value: 'Hora' }];
 const FIELDS = [{ id: 'summary', name: 'Resumo', custom: false }, { id: 'customfield_10104', name: 'Item do Catálogo', custom: true }, { id: 'customfield_10300', name: 'Tamanho', custom: true }];
 // Espaços para criar épico pelo calendário (GET /project/search?action=create&expand=issueTypes):
@@ -115,6 +120,10 @@ function adminDataset(me) {
       // Dailies mensais, para testar regra automática pelo texto com {MM/AAAA}.
       ...['10', '11'].map((m, n) => sijud(`SIJUD-2763${n}`, `Daily COSARQ - BI - ${m}/2026`)),
       sijud('SIJUD-1', 'Atendimento SIJUD (fora das tarefas de apoio)'),
+      // Atribuídas a outros usuários do app (Tamanhos e UST do admin por outro usuário).
+      assigned(task('QSENSE-7101', 'BI-4100', 'analise', 'Em Execução', 'P'), 'mock-teste', 9),
+      assigned(task('QSENSE-7102', 'BI-4100', 'implementacao', 'Aberto', 'P'), 'mock-teste', 3),
+      assigned(task('QSENSE-7201', 'BI-4200', 'analise', 'Aberto', 'M'), 'mock-terceiro', 2),
     ],
     worklogs: {
       'QSENSE-4057': [
@@ -163,14 +172,22 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
     async call({ method = 'GET', path, query = {}, body }) {
       const done = (i) => /^conclu/i.test(i.fields.status?.name ?? '');
       if (path === '/rest/api/3/myself') return ok({ accountId: me, displayName });
+      // Busca de usuário pelo e-mail (accountId de quem não cadastrou token no app).
+      if (path === '/rest/api/3/user/search') {
+        const q = String(query.query ?? '').toLowerCase();
+        return ok(JIRA_PEOPLE.filter((p) => p.email === q).map((p) => ({ accountId: p.accountId, displayName: p.name, active: true, accountType: 'atlassian' })));
+      }
       if (path === '/rest/api/3/field') return ok(FIELDS);
       if (path === '/rest/api/3/search/jql') {
         const jql = body.jql;
         let found = [];
-        if (jql.startsWith('assignee = currentUser() AND cf[')) {
-          // Tela Tamanhos e UST: qualquer status com Item do Catálogo (o mock ignora as datas).
-          found = [...issues.values()].filter((i) => i.fields.customfield_10104)
-            .map((i) => ({ ...i, fields: { ...i.fields, timespent: (worklogs[i.key] ?? []).reduce((s, w) => s + w.timeSpentSeconds, 0) } }));
+        const who = jql.match(/^assignee = (currentUser\(\)|"([^"]+)") AND cf\[/);
+        if (who) {
+          // Tela Tamanhos e UST: qualquer status com Item do Catálogo, atribuídas a quem a JQL pede
+          // (o dono do token ou o accountId escolhido pelo admin); o mock ignora as datas.
+          const acc = who[2] ?? me;
+          found = [...issues.values()].filter((i) => i.fields.customfield_10104 && i.fields.assignee?.accountId === acc)
+            .map((i) => ({ ...i, fields: { ...i.fields, timespent: (worklogs[i.key] ?? []).reduce((s, w) => s + w.timeSpentSeconds, 0) || i.fields.timespent || 0 } }));
         } else if (jql.includes('statusCategory = Done')) found = [...issues.values()].filter((i) => done(i) && i.fields.customfield_10104);
         else if (jql.startsWith('assignee')) found = [...issues.values()].filter((i) => i.fields.project?.key === 'BI' || i.fields.issuetype?.hierarchyLevel === 1);
         else if (jql.includes('parent is EMPTY')) found = [...issues.values()].filter((i) => i.key.startsWith('QSENSE-') && !i.fields.parent && i.fields.customfield_10104 && !done(i));
@@ -310,6 +327,12 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
   };
 }
 
+// Pessoas que o "Jira" conhece (para /user/search).
+const JIRA_PEOPLE = [
+  { email: 'admin@local', name: 'Admin Simulado', accountId: 'mock-admin' },
+  { email: 'teste@local', name: 'Teste Simulado', accountId: 'mock-teste' },
+  { email: 'terceiro@local', name: 'Terceiro Simulado', accountId: 'mock-terceiro' },
+];
 // Um Jira simulado por usuário, escolhido pelas credenciais (e-mail + token).
 const MOCK_USERS = [
   { email: 'admin@local', name: 'Admin Simulado', role: 'admin', token: 'mock-token-admin', me: 'mock-admin', dataset: adminDataset },
@@ -336,6 +359,8 @@ for (const u of MOCK_USERS) {
   users.setJira(user.id, { email: u.email, token: u.token, accountId: u.me });
   if (u.role === 'admin') await favoritesFor(db, user.id).add('SIJUD-1');
 }
+// Usuário do app sem token do Jira (o admin acha o accountId dele pela busca por e-mail).
+users.create({ email: 'terceiro@local', name: 'Terceiro Simulado', role: 'user', passwordHash });
 
 // Catálogo de UST pequeno, para as telas de UST e Tamanhos (dá para reimportar na tela Catálogo).
 createCatalogRepo(db).replaceAll([

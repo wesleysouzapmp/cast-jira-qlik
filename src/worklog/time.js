@@ -11,15 +11,25 @@ const round15 = (m) => Math.round(m / STEP) * STEP;
 const ceil15 = (m) => Math.ceil(m / STEP) * STEP;
 const floor15 = (m) => Math.floor(m / STEP) * STEP;
 
+// Minutos de uma duração em texto, sem arredondar, ou null. Formatos: "1:15", "1,5"/"2" (horas),
+// "1h 15m", "1h15", "1h 15", "45m", "45min". Número sozinho é hora. Usado pelas telas (parseDuration,
+// que arredonda a 15 min) e pelo conector MCP (que exige blocos exatos de 15 min).
+export function rawDuration(text) {
+  if (typeof text !== 'string') return null;
+  const s = text.trim().toLowerCase();
+  if (!s) return null;
+  let m;
+  if ((m = s.match(/^(\d+):([0-5]\d)$/))) return Number(m[1]) * 60 + Number(m[2]);
+  if ((m = s.match(/^(\d+(?:[.,]\d+)?)$/))) return Number(m[1].replace(',', '.')) * 60;
+  if ((m = s.match(/^(?:(\d+)\s*h)?\s*(?:(\d+)\s*(?:m(?:in)?)?)?$/)) && (m[1] || m[2])) return Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0);
+  return null;
+}
+
+// Duração para as telas: rawDuration arredondada a 15 min ("1h 5" e "1h 5m" dão 1h; "1h 10" e
+// "1h 10m" dão 1h15, como sempre foi com o "m"), de 15 min a 200h.
 export function parseDuration(text) {
   if (text === null || text === undefined) return null;
-  const s = String(text).trim().toLowerCase();
-  if (!s) return null;
-  let minutes = null;
-  let m;
-  if ((m = s.match(/^(\d+):([0-5]\d)$/))) minutes = Number(m[1]) * 60 + Number(m[2]);
-  else if ((m = s.match(/^(\d+(?:[.,]\d+)?)$/))) minutes = Number(m[1].replace(',', '.')) * 60;
-  else if ((m = s.match(/^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?$/)) && (m[1] || m[2])) minutes = Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0);
+  const minutes = rawDuration(String(text));
   if (minutes === null || !Number.isFinite(minutes)) return null;
   const r = round15(minutes);
   return r > 0 && r <= MAX_MINUTES ? r : null;

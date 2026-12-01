@@ -140,3 +140,24 @@ test('businessDays e distribute pulam feriados', () => {
   const r = distribute({ demands: [d(60)], from: '2026-11-09', to: '2026-11-10', schedule: S, busy: [], holidays: new Set(['2026-11-09']) });
   assert.deepEqual(strip(r.entries), ['2026-11-10 08:00 60 Q-1']);
 });
+
+test('parseDuration aceita horas com minutos sem o "m" (7h30, 1h 15)', () => {
+  assert.equal(parseDuration('7h30'), 450);
+  assert.equal(parseDuration('1h 15'), 75);
+  assert.equal(parseDuration('7h30m'), 450);
+});
+
+test('rawDuration: mesmos formatos de parseDuration, sem arredondar; parseDuration arredonda igual com ou sem "m"', async () => {
+  const { rawDuration } = await import('../src/worklog/time.js');
+  assert.equal(rawDuration('7h30'), 450);
+  assert.equal(rawDuration('1h 5'), 65);
+  assert.equal(rawDuration('1h 5m'), 65);
+  assert.equal(rawDuration('1:15'), 75);
+  assert.equal(rawDuration('1,5'), 90);
+  assert.equal(rawDuration('45m'), 45);
+  assert.equal(rawDuration('muito'), null);
+  assert.equal(rawDuration('2 30'), null);
+  assert.equal(rawDuration(7), null);
+  assert.equal(parseDuration('1h 5'), parseDuration('1h 5m'));
+  assert.equal(parseDuration('1h 10'), parseDuration('1h 10m'));
+});

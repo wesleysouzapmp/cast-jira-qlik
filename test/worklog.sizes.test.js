@@ -219,3 +219,30 @@ test('troca de CAT recusa CAT que aparece em mais de um item ativo do Jira', asy
   const r = await calc.changeSizes({ changes: [{ key: 'Q-1', cat: 'CAT-106', size: 'M' }], catalog: CATALOG });
   assert.match(r.results[0].error, /mais de uma opção para CAT-106/);
 });
+
+// ---- Admin analisando outro usuário (token do admin, accountId do escolhido) ----
+test('análise de outro usuário: JQL com o accountId dele no lugar de currentUser()', async () => {
+  const { calc, calls } = fake({ issues: [task('Q-1', 'CAT-105', 'P', 7.5, 'Em Execução', 'acc-2')] });
+  const r = await calc.sizeAnalysis({ from: '2026-10-21', to: '2026-11-20', catalog: CATALOG, accountId: 'acc-2' });
+  const jql = calls.find((c) => c.path === '/rest/api/3/search/jql').body.jql;
+  assert.equal(jql, 'assignee = "acc-2" AND cf[10104] is not EMPTY AND ('
+    + '(worklogAuthor = "acc-2" AND worklogDate >= "2026-10-20" AND worklogDate <= "2026-11-21")'
+    + ' OR (created >= "2026-10-21" AND created < "2026-11-21")'
+    + ' OR (statusCategoryChangedDate >= "2026-10-21" AND statusCategoryChangedDate < "2026-11-21")) ORDER BY key');
+  assert.doesNotMatch(jql, /currentUser/);
+  assert.equal(r.tasks[0].hours, 7.5); // timespent total da tarefa
+  await assert.rejects(calc.sizeAnalysis({ from: '2026-10-21', to: '2026-11-20', catalog: CATALOG, accountId: 'x" OR 1=1' }), /accountId inválido/);
+});
+
+test('troca para outro usuário: confere a atribuição com o accountId escolhido, não com o do token', async () => {
+  const { calc, calls } = fake({ issues: [task('Q-1', 'CAT-105', 'P', 1, 'Em Execução', 'acc-2'), task('Q-2', 'CAT-105', 'P', 1, 'Em Execução', 'me')] });
+  const r = await calc.changeSizes({ changes: [{ key: 'Q-1', size: 'M' }, { key: 'Q-2', size: 'M' }], catalog: CATALOG, accountId: 'acc-2' });
+  assert.deepEqual(r.results.map((x) => [x.key, x.status]), [['Q-1', 'updated'], ['Q-2', 'error']]);
+  assert.match(r.results[1].error, /não está atribuída ao usuário escolhido/);
+  assert.deepEqual(calls.filter((c) => c.method === 'PUT').map((c) => c.path), ['/rest/api/3/issue/Q-1']);
+  // Sem accountId: continua comparando com o dono do token.
+  const own = await calc.changeSizes({ changes: [{ key: 'Q-2', size: 'G' }], catalog: CATALOG });
+  assert.equal(own.results[0].status, 'error'); // CAT-105 não tem G
+  const own2 = await calc.changeSizes({ changes: [{ key: 'Q-1', size: 'P' }], catalog: CATALOG });
+  assert.match(own2.results[0].error, /não está atribuída a você/);
+});

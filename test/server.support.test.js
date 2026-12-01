@@ -1,11 +1,11 @@
-// Rotas das Tarefas de apoio: CRUD de rascunhos (permissão e visibilidade, antigos modelos), a chave
-// "Pode criar modelos" na administração e o wizard da tarefa agrupadora (ações, situação da
+// Rotas das Tarefas de apoio: CRUD de rascunhos (só o admin cria, altera e exclui; visibilidade) e o wizard da tarefa agrupadora (ações, situação da
 // agrupadora, prévia e criação com auditoria support.group).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTestApp } from './helpers/app.js';
 import { quickSetup } from './helpers/quick.js';
 import { createCatalogRepo } from '../src/db/catalog.js';
+import { createTemplateRepo } from '../src/db/templates.js';
 
 const CATALOG = [
   { cat: 'CAT-105', size: 'P', ust: 1, task: 'Realizar diagnóstico' },
@@ -20,7 +20,6 @@ async function setup(opts) {
   createCatalogRepo(t.db).replaceAll(CATALOG, null);
   const bia = t.login({ email: 'bia@x.com', name: 'Bia' });
   const caio = t.login({ email: 'caio@x.com', name: 'Caio' });
-  t.users.setCanCreateTemplates(bia.user.id, true);
   return { ...t, jira: q.jira, bia, caio };
 }
 
@@ -36,20 +35,24 @@ test('GET templates: Padrão (rascunho) visível para todos, com subtarefas, can
   assert.equal(r.canEdit, false);
   assert.equal(r.lastUsedId, 'padrao');
   assert.deepEqual(r.templates.map((x) => [x.id, x.name, x.public, x.system, x.canEdit]), [['padrao', 'Padrão', true, true, false]]);
-  assert.deepEqual(r.templates[0].subtasks.map((x) => [x.cat, x.size, x.activities.map((a) => a.action)]), [[null, null, ['Analisar']], [null, null, ['Desenvolver']]]);
+  assert.deepEqual(r.templates[0].subtasks.map((x) => [x.cat, x.size, x.activities.map((a) => a.action)]), [['CAT-105', 'M', ['Analisar']], ['CAT-166', 'P', ['Desenvolver']]]);
   assert.equal(r.templates[0].activities, undefined);
   const admin = await (await t.json('GET', '/api/support/templates')).json();
   assert.equal(admin.canEdit, true);
   assert.equal(admin.templates[0].canEdit, true);
 });
 
-test('criar rascunho: só admin ou usuário habilitado; dono é quem cria; auditoria sem textos', async () => {
+test('criar rascunho: só o admin; usuário comum recebe 403 com a mensagem; auditoria sem textos', async () => {
   const t = await setup();
-  assert.equal((await t.caio.json('POST', '/api/support/templates', body())).status, 403);
-  const res = await t.bia.json('POST', '/api/support/templates', body());
+  for (const who of [t.caio, t.bia]) {
+    const no = await who.json('POST', '/api/support/templates', body());
+    assert.equal(no.status, 403);
+    assert.equal((await no.json()).error, 'Só o administrador cria rascunhos.');
+  }
+  const res = await t.json('POST', '/api/support/templates', body());
   assert.equal(res.status, 200);
   const { template } = await res.json();
-  assert.equal(template.ownerName, 'Bia');
+  assert.equal(template.ownerName, 'Ana');
   assert.equal(template.canEdit, true);
   assert.deepEqual(template.subtasks, [sub()]);
   assert.equal((await t.json('POST', '/api/support/templates', body({ name: 'Do admin', public: true }))).status, 200);
@@ -62,32 +65,37 @@ test('criar rascunho: só admin ou usuário habilitado; dono é quem cria; audit
   ]);
 });
 
-test('visibilidade: privado só para o dono e o admin; público para todos', async () => {
+test('usuário comum: vê os públicos só para leitura (canEdit false) e não altera nem exclui nem os próprios antigos', async () => {
   const t = await setup();
-  const { template: priv } = await (await t.bia.json('POST', '/api/support/templates', body({ name: 'Privado' }))).json();
-  const { template: pub } = await (await t.bia.json('POST', '/api/support/templates', body({ name: 'Público', public: true }))).json();
-  const names = async (who) => (await (await who.json('GET', '/api/support/templates')).json()).templates.map((x) => x.name);
-  assert.deepEqual(await names(t.caio), ['Padrão', 'Público']);
-  assert.deepEqual(await names(t.bia), ['Padrão', 'Privado', 'Público']);
-  assert.deepEqual(await names(t), ['Padrão', 'Privado', 'Público']);
-  t.users.setCanCreateTemplates(t.caio.user.id, true);
+  const repo = createTemplateRepo(t.db);
+  // Rascunho antigo de um usuário comum (de quando ele podia criar): continua dele, mas só o admin mexe.
+  const own = repo.create({ name: 'Antigo da Bia', public: false, subtasks: [sub()] }, t.bia.user.id);
+  const { template: pub } = await (await t.json('POST', '/api/support/templates', body({ name: 'Público', public: true }))).json();
+  const { template: priv } = await (await t.json('POST', '/api/support/templates', body({ name: 'Privado do admin' }))).json();
+  const list = async (who) => (await (await who.json('GET', '/api/support/templates')).json());
+  const bia = await list(t.bia);
+  assert.equal(bia.canEdit, false);
+  assert.deepEqual(bia.templates.map((x) => [x.name, x.canEdit, x.usable]), [['Padrão', false, true], ['Antigo da Bia', false, true], ['Público', false, true]]);
+  assert.deepEqual((await list(t.caio)).templates.map((x) => x.name), ['Padrão', 'Público']);
+  assert.deepEqual((await list(t)).templates.map((x) => x.name), ['Padrão', 'Antigo da Bia', 'Privado do admin', 'Público']);
+  for (const id of [own.id, pub.id, 'padrao']) {
+    const put = await t.bia.json('PUT', `/api/support/templates/${id}`, body());
+    assert.equal(put.status, 403, id);
+    assert.equal((await put.json()).error, 'Só o administrador cria rascunhos.');
+    assert.equal((await t.bia.json('DELETE', `/api/support/templates/${id}`)).status, 403, id);
+  }
   assert.equal((await t.caio.json('PUT', `/api/support/templates/${priv.id}`, body())).status, 404);
-  assert.equal((await t.caio.json('PUT', `/api/support/templates/${pub.id}`, body())).status, 403);
-  assert.equal((await t.caio.json('DELETE', `/api/support/templates/${pub.id}`)).status, 403);
+  assert.equal(repo.get(own.id).name, 'Antigo da Bia');
 });
 
-test('editar/excluir: dono (habilitado) ou admin; rascunho do sistema só o admin e não se exclui', async () => {
+test('editar/excluir: o admin edita e exclui qualquer um; o rascunho do sistema não se exclui', async () => {
   const t = await setup();
-  const { template } = await (await t.bia.json('POST', '/api/support/templates', body())).json();
-  const put = await t.bia.json('PUT', `/api/support/templates/${template.id}`, body({ name: 'Renomeado', public: true }));
+  const own = createTemplateRepo(t.db).create({ name: 'Antigo da Bia', public: false, subtasks: [sub()] }, t.bia.user.id);
+  const put = await t.json('PUT', `/api/support/templates/${own.id}`, body({ name: 'Renomeado', public: true }));
   assert.equal(put.status, 200);
   assert.equal((await put.json()).template.name, 'Renomeado');
-  assert.equal((await t.bia.json('PUT', '/api/support/templates/padrao', body())).status, 403);
-  t.users.setCanCreateTemplates(t.bia.user.id, false);
-  assert.equal((await t.bia.json('DELETE', `/api/support/templates/${template.id}`)).status, 403);
-  t.users.setCanCreateTemplates(t.bia.user.id, true);
-  assert.equal((await t.bia.json('DELETE', `/api/support/templates/${template.id}`)).status, 200);
-  assert.equal((await t.bia.json('DELETE', `/api/support/templates/${template.id}`)).status, 404);
+  assert.equal((await t.json('DELETE', `/api/support/templates/${own.id}`)).status, 200);
+  assert.equal((await t.json('DELETE', `/api/support/templates/${own.id}`)).status, 404);
   const del = await t.json('DELETE', '/api/support/templates/padrao');
   assert.equal(del.status, 403);
   assert.match((await del.json()).error, /Padrão.*não pode ser excluído/);
@@ -111,7 +119,7 @@ test('validação do rascunho no servidor (400 com mensagem)', async () => {
     [body({ public: 'sim' }), /público/i],
   ];
   for (const [b, re] of cases) {
-    const res = await t.bia.json('POST', '/api/support/templates', b);
+    const res = await t.json('POST', '/api/support/templates', b);
     assert.equal(res.status, 400, JSON.stringify(b).slice(0, 80));
     assert.match((await res.json()).error, re);
   }
@@ -121,23 +129,21 @@ test('validação do rascunho no servidor (400 com mensagem)', async () => {
 test('rotas de rascunho recusam Origin externo', async () => {
   const t = await setup();
   const evil = { Origin: 'https://evil.example' };
-  assert.equal((await t.bia.json('POST', '/api/support/templates', body(), evil)).status, 403);
+  assert.equal((await t.json('POST', '/api/support/templates', body(), evil)).status, 403);
   assert.equal((await t.json('PUT', '/api/support/templates/padrao', body(), evil)).status, 403);
   assert.equal((await t.json('DELETE', '/api/support/templates/padrao', undefined, evil)).status, 403);
   assert.equal(audits(t.db).length, 0);
 });
 
-test('admin: liga e desliga "Pode criar modelos"; usuário comum recebe 403', async () => {
+test('a chave "Pode criar modelos" não existe mais: rota removida e usuário sem o campo', async () => {
   const t = await setup();
   const id = t.caio.user.id;
+  assert.equal((await t.json('PUT', `/api/admin/usuarios/${id}/modelos`, { pode: true })).status, 404);
   assert.equal((await t.caio.json('PUT', `/api/admin/usuarios/${id}/modelos`, { pode: true })).status, 403);
-  assert.equal((await t.json('PUT', `/api/admin/usuarios/${id}/modelos`, { pode: 'sim' })).status, 400);
-  assert.equal((await t.json('PUT', '/api/admin/usuarios/nao-existe/modelos', { pode: true })).status, 404);
-  assert.equal((await t.json('PUT', `/api/admin/usuarios/${id}/modelos`, { pode: true })).status, 200);
-  assert.equal(t.users.byId(id).canCreateTemplates, true);
-  assert.equal((await (await t.caio.json('GET', '/api/support/templates')).json()).canEdit, true);
-  assert.equal((await t.json('PUT', `/api/admin/usuarios/${id}/modelos`, { pode: false })).status, 200);
-  assert.deepEqual(audits(t.db).map(([a, d]) => [a, d]), [['admin.modelos', { userId: id, pode: true }], ['admin.modelos', { userId: id, pode: false }]]);
+  const list = await (await t.json('GET', '/api/admin/usuarios')).json();
+  assert.ok(list.users.every((u) => !('canCreateTemplates' in u)));
+  assert.equal((await (await t.caio.json('GET', '/api/support/templates')).json()).canEdit, false);
+  assert.equal(audits(t.db).length, 0);
 });
 
 // ---------- wizard da agrupadora ----------

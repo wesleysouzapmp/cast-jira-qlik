@@ -257,3 +257,50 @@ test('proposeFromDraft: CAT ou tamanho que saiu do catálogo fica vazio, com avi
   const blank = [{ cat: null, size: null, activities: DRAFT[0].activities }, { cat: 'CAT-105', size: null, activities: DRAFT[1].activities }];
   assert.deepEqual(proposeFromDraft(loaded(), 900, blank, DRAFT_CATALOG).subtasks.map((s) => [s.cat, s.size, s.warning]), [['', '', ''], ['CAT-105', '', '']]);
 });
+
+// ---- Passo 4 refeito: o CAT/tamanho que a pessoa escolheu à mão fica (por posição) ----
+import { keepEditedPicks } from '../src/shared/groupPlan.js';
+
+test('keepEditedPicks: campos editados à mão ficam por posição; o resto vem da proposta (rascunho)', () => {
+  const proposed = [
+    { cat: 'CAT-105', size: 'M', warning: '' },
+    { cat: 'CAT-166', size: 'P', warning: '' },
+    { cat: '', size: '', warning: 'o CAT do rascunho não está mais no catálogo' },
+    { cat: 'CAT-166', size: '', warning: 'o tamanho do rascunho não está mais no catálogo' },
+  ];
+  const previous = [
+    { cat: 'CAT-200', size: 'G', catEdited: true, sizeEdited: true },
+    { cat: 'CAT-105', size: 'P', catEdited: false, sizeEdited: false }, // veio do rascunho: não é edição
+    { cat: 'CAT-200', size: '', catEdited: true, sizeEdited: false },
+    { cat: 'CAT-166', size: 'P', catEdited: false, sizeEdited: true },
+  ];
+  assert.deepEqual(keepEditedPicks(proposed, previous), [
+    { cat: 'CAT-200', size: 'G', warning: '', catEdited: true, sizeEdited: true },
+    { cat: 'CAT-166', size: 'P', warning: '', catEdited: false, sizeEdited: false },
+    { cat: 'CAT-200', size: '', warning: '', catEdited: true, sizeEdited: false },
+    { cat: 'CAT-166', size: 'P', warning: '', catEdited: false, sizeEdited: true },
+  ]);
+});
+
+test('keepEditedPicks: mais subtarefas que antes (sem edição ali) e sem rascunho (proposta vazia) mantém o de antes', () => {
+  const blank = { cat: '', size: '', warning: '' };
+  assert.deepEqual(keepEditedPicks([blank, blank], [{ cat: 'CAT-105', size: 'M', catEdited: true, sizeEdited: true }]), [
+    { cat: 'CAT-105', size: 'M', warning: '', catEdited: true, sizeEdited: true },
+    { cat: '', size: '', warning: '', catEdited: false, sizeEdited: false },
+  ]);
+  // Editou só o CAT: o tamanho escolhido junto com ele fica (mesmo sem marcar edição de tamanho).
+  assert.deepEqual(keepEditedPicks([{ cat: 'CAT-105', size: 'M', warning: '' }], [{ cat: 'CAT-200', size: 'G', catEdited: true }]),
+    [{ cat: 'CAT-200', size: 'G', warning: '', catEdited: true, sizeEdited: false }]);
+  assert.deepEqual(keepEditedPicks([], []), []);
+});
+
+test('keepEditedPicks: tamanho editado só fica se o CAT resultante é o mesmo com que foi escolhido', () => {
+  // Posição 2 tinha CAT-166 (do rascunho) e a pessoa trocou só o tamanho; a proposta nova traz CAT-105.
+  assert.deepEqual(keepEditedPicks([{ cat: 'CAT-105', size: 'M', warning: '' }], [{ cat: 'CAT-166', size: 'P', catEdited: false, sizeEdited: true }]),
+    [{ cat: 'CAT-105', size: 'M', warning: '', catEdited: false, sizeEdited: false }]);
+  assert.deepEqual(keepEditedPicks([{ cat: 'CAT-105', size: '', warning: '' }], [{ cat: 'CAT-166', size: 'P', sizeEdited: true }]),
+    [{ cat: 'CAT-105', size: '', warning: '', catEdited: false, sizeEdited: false }]);
+  // Mesmo CAT: o tamanho editado fica.
+  assert.deepEqual(keepEditedPicks([{ cat: 'CAT-166', size: 'M', warning: '' }], [{ cat: 'CAT-166', size: 'P', sizeEdited: true }]),
+    [{ cat: 'CAT-166', size: 'P', warning: '', catEdited: false, sizeEdited: true }]);
+});

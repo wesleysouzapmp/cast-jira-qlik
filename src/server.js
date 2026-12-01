@@ -12,6 +12,7 @@ import { epicSpaceFor } from './db/userData.js';
 import { runQuick } from './support/quick.js';
 import { ConflictError, ScopeError } from './worklog/service.js';
 import { AiError } from './worklog/ai.js';
+import { createAccountResolver, AccountLookupError } from './worklog/targetUser.js';
 import { registerAuth } from './web/auth.js';
 import { registerAccount, defaultValidateAnthropicKey } from './web/account.js';
 import { registerAdmin } from './web/admin.js';
@@ -110,16 +111,17 @@ function makeGuard({ jira = true } = {}) {
   };
 }
 
-// Rotas das "Tarefas de apoio" e dos modelos de tarefas.
-// Modelos: criar/editar/excluir exige "pode criar" (admin ou chave ligada pelo admin) e ser o dono
-// ou o admin; o modelo do sistema (sem dono) só o admin. Privado de outra pessoa: 404.
+// Rotas das "Tarefas de apoio" e dos rascunhos (antigos modelos).
+// Rascunhos: só o admin cria, edita e exclui (qualquer um, inclusive os antigos de outros donos);
+// os demais veem os públicos e os próprios, só para usar no assistente. Privado de outra pessoa: 404.
 function registerSupportRoutes(app, { audit, catalog, templates, users, db }) {
   const handle = makeGuard();
   const local = makeGuard({ jira: false });
   const catalogItems = () => catalog?.get().items ?? [];
   const isAdmin = (req) => req.user.role === 'admin';
-  const canCreate = (req) => isAdmin(req) || users.byId(req.user.id)?.canCreateTemplates === true;
-  const canEdit = (req, t) => canCreate(req) && (isAdmin(req) || (t.ownerId !== null && t.ownerId === req.user.id));
+  const ONLY_ADMIN = 'Só o administrador cria rascunhos.';
+  const canCreate = (req) => isAdmin(req);
+  const canEdit = (req) => isAdmin(req);
   const view = (req, t) => ({
     id: t.id, name: t.name, public: t.public, system: t.ownerId === null, ownerName: t.ownerName,
     mine: t.ownerId === req.user.id, subtasks: t.subtasks, updatedAt: t.updatedAt, canEdit: canEdit(req, t),
@@ -157,14 +159,14 @@ function registerSupportRoutes(app, { audit, catalog, templates, users, db }) {
       lastUsedId: defaultTemplate(req)?.id ?? null,
     })));
     app.post('/api/support/templates', local(checked((req) => {
-      if (!canCreate(req)) throw new Forbidden('Peça ao administrador para habilitar a criação de rascunhos.');
+      if (!canCreate(req)) throw new Forbidden(ONLY_ADMIN);
       const t = templates.create(validateDraft(req.body, catalogItems()), req.user.id);
       auditTemplate(req, 'support.template.create', t);
       return { template: view(req, t) };
     })));
     app.put('/api/support/templates/:id', local(checked((req) => {
       const t = visibleTemplate(req, String(req.params.id));
-      if (!canEdit(req, t)) throw new Forbidden('Só o dono do rascunho ou o administrador pode alterá-lo.');
+      if (!canEdit(req, t)) throw new Forbidden(ONLY_ADMIN);
       const out = templates.update(t.id, validateDraft(req.body, catalogItems()));
       auditTemplate(req, 'support.template.update', out);
       return { template: view(req, out) };
@@ -172,7 +174,7 @@ function registerSupportRoutes(app, { audit, catalog, templates, users, db }) {
     app.delete('/api/support/templates/:id', local((req) => {
       const t = visibleTemplate(req, String(req.params.id));
       if (t.id === SYSTEM_TEMPLATE_ID) throw new Forbidden('O rascunho do sistema "Padrão" não pode ser excluído; o administrador pode editá-lo.');
-      if (!canEdit(req, t)) throw new Forbidden('Só o dono do rascunho ou o administrador pode excluí-lo.');
+      if (!canEdit(req, t)) throw new Forbidden(ONLY_ADMIN);
       templates.remove(t.id);
       auditTemplate(req, 'support.template.delete', t);
       return { ok: true };
@@ -401,7 +403,7 @@ function parseChanges(changes) {
 }
 
 // Rotas do apontamento de horas.
-function registerWorklogRoutes(app, { audit, catalog }) {
+function registerWorklogRoutes(app, { audit, catalog, users }) {
   const handle = makeGuard();
   app.get('/api/worklog/tasks', handle((_req, ctx) => ctx.worklogService.listTasks()));
 
@@ -417,14 +419,40 @@ function registerWorklogRoutes(app, { audit, catalog }) {
   // Tamanhos e UST: análise das tarefas e troca do campo Tamanho em lote (escolha do usuário).
   const MAX_SIZE_CHANGES = 50;
   const CAT_KEY_RE = /^CAT-\d{1,6}$/i;
-  app.get('/api/worklog/tamanhos', handle((req, ctx) => {
+  // userId (só admin): analisar/trocar por outro usuário do app, com o token do próprio admin e o
+  // accountId do Jira do escolhido. Usuário comum que manda userId (mesmo o próprio) recebe 403.
+  // Devolve undefined (o próprio usuário) ou { user, accountId }.
+  const accounts = createAccountResolver({ users });
+  async function targetOf(req, ctx, raw) {
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    if (req.user.role !== 'admin') throw new Forbidden('Só o administrador escolhe outro usuário.');
+    if (typeof raw !== 'string' || raw.length > 64) throw new BadRequest('Usuário inválido.');
+    if (raw === req.user.id) return undefined;
+    const user = users.byId(raw);
+    if (!user) throw new NotFound('Usuário não encontrado.');
+    if (!user.active) throw new BadRequest(`${user.name} está inativo no app.`);
+    try {
+      return { user, accountId: await accounts.resolve(ctx.client, user) };
+    } catch (err) {
+      if (err instanceof AccountLookupError) throw new BadRequest(err.message);
+      throw err;
+    }
+  }
+  const sizeCall = async (fn) => {
+    try { return await fn(); } catch (err) { if (err instanceof RangeError) throw new BadRequest(err.message); throw err; }
+  };
+  app.get('/api/worklog/tamanhos', handle(async (req, ctx) => {
     const from = checkDate(req.query.from, 'Data inicial');
     const to = checkDate(req.query.to, 'Data final');
     const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000 + 1;
     if (days < 1 || days > 400) throw new BadRequest('Período: de 1 a 400 dias.');
-    return ctx.worklogService.sizeAnalysis({ from, to, catalog: catalog?.get().items ?? [] });
+    const target = await targetOf(req, ctx, req.query.userId);
+    const out = await sizeCall(() => ctx.worklogService.sizeAnalysis({ from, to, catalog: catalog?.get().items ?? [], ...(target ? { accountId: target.accountId } : {}) }));
+    if (target) auditWeb(audit, req, 'ust.tamanhos.consulta', { targetUserId: target.user.id });
+    return out;
   }));
   app.post('/api/worklog/tamanhos', handle(async (req, ctx) => {
+    if (req.body?.userId !== undefined && req.user.role !== 'admin') throw new Forbidden('Só o administrador escolhe outro usuário.');
     const list = req.body?.changes;
     if (!Array.isArray(list) || !list.length || list.length > MAX_SIZE_CHANGES) throw new BadRequest(`Informe de 1 a ${MAX_SIZE_CHANGES} trocas de tamanho.`);
     const seen = new Set();
@@ -450,8 +478,12 @@ function registerWorklogRoutes(app, { audit, catalog }) {
       }
       return out;
     });
-    const out = await ctx.worklogService.changeSizes({ changes, catalog: catalog?.get().items ?? [] });
-    auditWeb(audit, req, 'ust.tamanho', { changes: out.results.map((r) => ({ key: r.key, fromCat: r.fromCat ?? null, cat: r.toCat ?? null, from: r.from ?? null, size: r.to, status: r.status })) });
+    const target = await targetOf(req, ctx, req.body?.userId);
+    const out = await sizeCall(() => ctx.worklogService.changeSizes({ changes, catalog: catalog?.get().items ?? [], ...(target ? { accountId: target.accountId } : {}) }));
+    auditWeb(audit, req, 'ust.tamanho', {
+      ...(target ? { targetUserId: target.user.id } : {}),
+      changes: out.results.map((r) => ({ key: r.key, fromCat: r.fromCat ?? null, cat: r.toCat ?? null, from: r.from ?? null, size: r.to, status: r.status })),
+    });
     return out;
   }));
 
@@ -652,7 +684,7 @@ export function createApp({
   }));
 
   registerSupportRoutes(app, { audit, catalog, templates, users, db });
-  registerWorklogRoutes(app, { audit, catalog });
+  registerWorklogRoutes(app, { audit, catalog, users });
   if (autoRunner) registerAutoRoutes(app, { autoRunner, audit });
   if (holidayProvider) {
     app.get('/api/holidays', async (req, res) => {

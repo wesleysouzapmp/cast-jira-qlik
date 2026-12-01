@@ -1,10 +1,12 @@
 // Tela "Tamanhos e UST": analisa o tamanho das tarefas frente às horas apontadas e troca o Item do
 // Catálogo (CAT) e o Tamanho em lote, sempre pela escolha do usuário, com prévia e confirmação. Texto do Jira só por textContent.
+// Admin: escolhe o usuário (padrão: ele mesmo); para outro, o servidor usa o token do admin e as
+// tarefas atribuídas ao escolhido (userId na consulta e na troca).
 import { closingPeriod } from '/lib/time.js';
 
 const $ = (id) => document.getElementById(id);
 const ALERT = { under: 'Subavaliação', over: 'Acima das horas' };
-const state = { tasks: [], cats: [], picks: new Map(), catPicks: new Map(), checked: new Set(), results: new Map(), busy: false };
+const state = { tasks: [], cats: [], picks: new Map(), catPicks: new Map(), checked: new Set(), results: new Map(), busy: false, me: null, users: [], loadedUserId: '' };
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -124,6 +126,7 @@ function update() {
   $('btnReview').textContent = `Revisar troca (${n})`;
   $('btnReview').disabled = state.busy || n === 0;
   $('btnLoad').disabled = state.busy;
+  $('userPick').disabled = state.busy;
   $('btnBulk').disabled = state.busy || state.checked.size === 0;
   $('pendingMsg').textContent = missing > 0 ? `${missing} marcada(s) sem tamanho válido para o CAT escolhido.` : '';
   const eligible = visible().filter(editable);
@@ -140,20 +143,24 @@ async function load() {
   $('bulkMsg').textContent = '';
   state.busy = true;
   update();
+  const userId = $('userPick').value;
+  const clearSelection = () => { state.picks.clear(); state.catPicks.clear(); state.checked.clear(); state.results.clear(); };
   try {
-    const q = new URLSearchParams({ from: $('from').value, to: $('to').value });
+    const q = new URLSearchParams({ from: $('from').value, to: $('to').value, ...(userId ? { userId } : {}) });
     const r = await api(`/api/worklog/tamanhos?${q}`);
     if (r.error) showError(r.error);
     state.tasks = r.tasks ?? [];
     state.cats = r.cats ?? [];
-    state.picks.clear();
-    state.catPicks.clear();
-    state.checked.clear();
-    state.results.clear();
+    clearSelection();
     fillBulkCats();
   } catch (e) {
     showError(`Não foi possível carregar as tarefas: ${e.message}`);
+    // Outro usuário: a lista do anterior não pode aparecer com o nome do novo (nem ser enviada por ele).
+    if (userId !== state.loadedUserId) { state.tasks = []; clearSelection(); }
   }
+  // Só depois da resposta: a nota e as trocas valem para o usuário cuja lista está na tela.
+  state.loadedUserId = userId;
+  showUserNote();
   state.busy = false;
   render();
 }
@@ -201,12 +208,14 @@ async function confirm() {
     key: t.key, size: pickOf(t), from: t.size ?? '', fromCat: t.cat ?? '',
     ...(catPick(t) !== (t.cat ?? '') ? { cat: catPick(t) } : {}),
   }));
+  // Troca pelo usuário cujas tarefas estão na tela (o da última carga), não pelo seletor.
+  const who = state.loadedUserId ? { userId: state.loadedUserId } : {};
   $('btnConfirm').disabled = true;
   $('btnCancel').disabled = true;
   state.busy = true;
   render();
   try {
-    const { results } = await api('/api/worklog/tamanhos', { changes });
+    const { results } = await api('/api/worklog/tamanhos', { ...who, changes });
     $('reviewDialog').close();
     const errors = results.filter((r) => r.status === 'error' || r.status === 'conflict').length;
     // O que foi gravado sai da seleção mesmo que a recarga falhe.
@@ -226,10 +235,34 @@ async function confirm() {
   }
 }
 
+// Seletor de usuário (só admin): usuários ativos do app; valor '' = o próprio admin.
+async function initUsers() {
+  try {
+    const { user } = await api('/api/me');
+    state.me = user;
+    if (user.role !== 'admin') return;
+    const { users } = await api('/api/admin/usuarios');
+    state.users = users.filter((u) => u.active);
+    $('userPick').replaceChildren(
+      el('option', { value: '' }, `${user.name} (você)`),
+      ...state.users.filter((u) => u.id !== user.id).map((u) => el('option', { value: u.id }, `${u.name} · ${u.email}`)));
+    $('userBox').hidden = false;
+  } catch (e) {
+    showError(`Não foi possível carregar a lista de usuários: ${e.message}`);
+  }
+}
+function showUserNote() {
+  const u = state.users.find((x) => x.id === state.loadedUserId);
+  $('userNote').hidden = !u;
+  $('userNote').textContent = u ? `Tarefas atribuídas a ${u.name} (${u.email}). A consulta e as trocas usam o seu token do Jira e ficam registradas na auditoria em seu nome.` : '';
+}
+
 const { from, to } = currentClosing();
 $('from').value = from;
 $('to').value = to;
 $('btnLoad').addEventListener('click', load);
+// Outro usuário: as escolhas da tela eram do anterior; recarrega.
+$('userPick').addEventListener('change', load);
 $('onlyAlerts').addEventListener('change', render);
 // Esc não fecha a confirmação enquanto grava.
 $('reviewDialog').addEventListener('cancel', (ev) => { if (state.busy) ev.preventDefault(); });
@@ -241,4 +274,4 @@ $('selectAll').addEventListener('change', (ev) => {
   for (const t of visible().filter(editable)) ev.target.checked ? state.checked.add(t.key) : state.checked.delete(t.key);
   render();
 });
-load();
+initUsers().then(load);

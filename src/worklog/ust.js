@@ -11,6 +11,13 @@ import { optionText, sizeFieldIn, pickOption, pickCatOption } from '../support/j
 const round2 = (n) => Math.round(n * 100) / 100;
 const shiftDay = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 const nextDay = (date) => shiftDay(date, 1);
+// accountId do Jira (admin analisando outro usuário): só letras, números, ':', '-' e '_' (entra no JQL).
+const ACCOUNT_RE = /^[A-Za-z0-9:_-]{1,128}$/;
+function jqlUser(accountId) {
+  if (accountId === undefined || accountId === null) return 'currentUser()';
+  if (typeof accountId !== 'string' || !ACCOUNT_RE.test(accountId)) throw new RangeError('accountId inválido.');
+  return `"${accountId}"`;
+}
 
 export function createUstCalculator({ client, baseUrl, myWorklogs }) {
   const browse = (key) => `${baseUrl}/browse/${key}`;
@@ -135,17 +142,20 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
 
   // Tarefas do usuário com Item do Catálogo, em qualquer status, com movimento no período:
   // horas dele apontadas, criação ou mudança de categoria de status (abrir, andamento, concluir).
-  async function sizeAnalysis({ from, to, catalog }) {
+  // accountId (opcional): outro usuário (o admin, com o próprio token); sem ele, o dono do token.
+  // As horas são o timespent total da tarefa (de todos), como antes.
+  async function sizeAnalysis({ from, to, catalog, accountId }) {
+    const who = jqlUser(accountId);
     if (!catalog.length) return { from, to, sizeField: null, tasks: [], error: 'O catálogo de UST está vazio: o administrador precisa importar a planilha na tela Catálogo.' };
     const field = await findSizeField();
     if (!field) return { from, to, sizeField: null, tasks: [], error: 'Campo "Tamanho" não encontrado no Jira.' };
     const catField = QSENSE.catalogFieldId;
     const catNum = catField.replace('customfield_', '');
     // worklogDate segue o fuso do perfil do Jira: um dia a mais de cada lado (como em myWorklogs).
-    const inPeriod = `((worklogAuthor = currentUser() AND worklogDate >= "${shiftDay(from, -1)}" AND worklogDate <= "${shiftDay(to, 1)}")`
+    const inPeriod = `((worklogAuthor = ${who} AND worklogDate >= "${shiftDay(from, -1)}" AND worklogDate <= "${shiftDay(to, 1)}")`
       + ` OR (created >= "${from}" AND created < "${nextDay(to)}")`
       + ` OR (statusCategoryChangedDate >= "${from}" AND statusCategoryChangedDate < "${nextDay(to)}"))`;
-    const issues = await search(`assignee = currentUser() AND cf[${catNum}] is not EMPTY AND ${inPeriod} ORDER BY key`, ['summary', 'status', 'timespent', catField, field.id]);
+    const issues = await search(`assignee = ${who} AND cf[${catNum}] is not EMPTY AND ${inPeriod} ORDER BY key`, ['summary', 'status', 'timespent', catField, field.id]);
     const tasks = issues.map((i) => {
       const d = describeTask(i, field, catalog);
       const hours = round2((i.fields?.timespent ?? 0) / 3600);
@@ -173,10 +183,15 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
     return run;
   }
 
-  async function changeSizesNow({ changes, catalog }) {
+  // accountId (opcional): a tarefa precisa estar atribuída a esse usuário (o admin trocando por
+  // outro, com o próprio token); sem ele, ao dono do token.
+  async function changeSizesNow({ changes, catalog, accountId }) {
+    if (accountId !== undefined) jqlUser(accountId);
     const field = await findSizeField();
     if (!field) throw new JiraError(404, 'Campo "Tamanho" não encontrado no Jira.');
-    myAccountId ??= (await call({ method: 'GET', path: '/rest/api/3/myself' }, 'Usuário do token')).accountId;
+    if (accountId === undefined) myAccountId ??= (await call({ method: 'GET', path: '/rest/api/3/myself' }, 'Usuário do token')).accountId;
+    const expected = accountId ?? myAccountId;
+    const notMine = accountId === undefined ? 'A tarefa não está atribuída a você.' : 'A tarefa não está atribuída ao usuário escolhido.';
     const catField = QSENSE.catalogFieldId;
     const found = new Map();
     const keys = [...new Set(changes.map((c) => c.key))];
@@ -192,7 +207,7 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
       const d = describeTask(issue, field, catalog);
       const toCat = newCat ?? d.cat;
       const base = { key, fromCat: d.cat, toCat, from: d.size, to: size, ustBefore: d.ust };
-      if (issue.fields?.assignee?.accountId !== myAccountId) { results.push({ ...base, status: 'error', error: 'A tarefa não está atribuída a você.' }); continue; }
+      if (issue.fields?.assignee?.accountId !== expected) { results.push({ ...base, status: 'error', error: notMine }); continue; }
       // Mudou no Jira desde que a tela carregou: não grava.
       if (fromCat !== undefined && (d.cat ?? '') !== fromCat) {
         results.push({ ...base, status: 'conflict', error: `O CAT mudou para ${d.cat ?? 'vazio'} no Jira desde que a tela carregou; clique em Carregar e revise.` });

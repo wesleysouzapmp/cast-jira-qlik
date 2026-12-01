@@ -4,7 +4,7 @@
 import { parseDuration, formatDuration } from '/lib/time.js';
 import {
   PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT, DRAFT_LIMITS, DRAFT_CAT_GONE, DRAFT_SIZE_GONE,
-  subtaskCount, shortageMessage, proposeSubtasks, proposeFromDraft, flattenDraft, describeBlock,
+  subtaskCount, shortageMessage, proposeSubtasks, proposeFromDraft, flattenDraft, describeBlock, keepEditedPicks,
   moveActivity, isValidPartition, splitByPercent, hoursProblems, fmtHours, activityLine,
 } from '/lib/groupPlan.js';
 
@@ -74,7 +74,8 @@ const catTask = (cat) => state.cats.get(cat)?.task ?? '';
 const draftActivityCount = (t) => t.subtasks.reduce((n, s) => n + s.activities.length, 0);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-// Selects de CAT e tamanho de uma subtarefa s ({ cat, size, warning }); trocar limpa o aviso.
+// Selects de CAT e tamanho de uma subtarefa s ({ cat, size, warning }); trocar limpa o aviso e marca
+// o campo como escolhido à mão (catEdited/sizeEdited: o passo 4 refeito não sobrescreve).
 // noGroup: tira o CAT-87 (item da agrupadora) da lista.
 function catSizeSelects(s, { noGroup = false, onChange } = {}) {
   const cats = [...state.cats.keys()].filter((c) => !noGroup || c !== GROUP_CAT).sort((a, b) => catNum(a) - catNum(b));
@@ -91,8 +92,8 @@ function catSizeSelects(s, { noGroup = false, onChange } = {}) {
   fillSizes();
   const warn = el('span', { class: 'tk-note' }, s.warning ?? '');
   const changed = () => { s.warning = ''; warn.textContent = ''; onChange?.(); };
-  catSel.addEventListener('change', () => { s.cat = catSel.value; fillSizes(); changed(); });
-  sizeSel.addEventListener('change', () => { s.size = sizeSel.value; changed(); });
+  catSel.addEventListener('change', () => { s.cat = catSel.value; s.catEdited = true; fillSizes(); changed(); });
+  sizeSel.addEventListener('change', () => { s.size = sizeSel.value; s.sizeEdited = true; changed(); });
   return [catSel, sizeSel, warn];
 }
 // Rótulo de uma tarefa de apoio: "CAT-105 · Realizar diagnóstico" (catálogo do app, senão o texto do Jira).
@@ -202,7 +203,7 @@ function newWizard(epicKey) {
     epicKey, step: 0, status: null, epic: null, groupSummary: GROUP_TITLE,
     // activities[k].origin: subtarefa do rascunho carregado de onde veio a linha (null = linha nova).
     // draft: subtarefas do rascunho carregado ([{ cat, size }]) ou null.
-    activities: [{ action: '', text: '', origin: null }], draft: null, totalText: '', blocks: null, subs: [],
+    activities: [{ action: '', text: '', origin: null }], draft: null, totalText: '', blocks: null, subs: [], picks: [],
     mode: 'percent', percents: { ...DEFAULT_PERCENT }, manual: [], startDate: isoLocal(new Date()), startTime: '08:00', limit: dailyLimit(),
     worklogs: null, preview: null, templateId: null, busy: false, draftName: '', draftPublic: false,
   };
@@ -305,7 +306,8 @@ function gridProblem() {
 
 // Proposta das subtarefas a partir das atividades (refeita quando a contagem, as atividades ou o
 // rascunho carregado mudam). Com rascunho: agrupamento e CAT/tamanho vêm dele (proposeFromDraft);
-// sem rascunho: distribuição de hoje, mantendo o CAT/tamanho já escolhidos por posição.
+// sem rascunho: distribuição de hoje. Em ambos, o CAT/tamanho escolhido à mão fica, por posição
+// (keepEditedPicks).
 function ensureSubtasks() {
   const acts = withPhase(wz.activities);
   const n = subtaskCount(totalMin());
@@ -316,11 +318,10 @@ function ensureSubtasks() {
   if (prop.error) return;
   wz.blocks = prop.subtasks.map((s) => s.activities);
   wz.exact = Boolean(prop.exact);
-  wz.subs = prop.subtasks.map((s, i) => ({
-    ...s,
-    cat: wz.draft ? s.cat : old[i]?.cat ?? '', size: wz.draft ? s.size : old[i]?.size ?? '', warning: wz.draft ? s.warning : '',
-    summaryEdited: false, descEdited: false,
-  }));
+  // Escolhas à mão por posição, guardadas mesmo quando a quantidade diminui (7h30 → 15h não perde a 2ª).
+  old.forEach((x, i) => { wz.picks[i] = { cat: x.cat, size: x.size, catEdited: Boolean(x.catEdited), sizeEdited: Boolean(x.sizeEdited) }; });
+  const proposed = prop.subtasks.map((s) => ({ ...s, cat: s.cat ?? '', size: s.size ?? '', warning: s.warning ?? '' }));
+  wz.subs = keepEditedPicks(proposed, wz.picks).map((s) => ({ ...s, summaryEdited: false, descEdited: false }));
   wz.subsKey = key;
   wz.worklogs = null;
 }
@@ -428,6 +429,8 @@ function stepActivities() {
     wz.draft = t.subtasks.map((x) => ({ cat: x.cat ?? null, size: x.size ?? null }));
     wz.templateId = t.id;
     wz.subsKey = null;
+    wz.subs = []; // outro rascunho: o passo 4 recomeça dele (sem as escolhas do anterior)
+    wz.picks = [];
     redraw();
   });
   const loaded = wz.draft ? [el('p', { class: 'help' }, `Rascunho com ${plural(wz.draft.length, 'subtarefa', 'subtarefas')}: se as horas derem a mesma quantidade, o agrupamento do rascunho é mantido; senão cada subtarefa herda o CAT e o tamanho da subtarefa do rascunho de onde vem a sua 1ª atividade.`)] : [];
