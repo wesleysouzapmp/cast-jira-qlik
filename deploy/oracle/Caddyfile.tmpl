@@ -1,5 +1,8 @@
 # Modelo do Caddy: o setup.sh preenche o host público e a porta do app e grava em /etc/caddy/Caddyfile.
 __PUBLIC_HOST__ {
+	# Rotas extras de outros apps da VM (ex.: /ponto/ do cast-reg-ponto). Sem arquivos, nada muda.
+	import /etc/caddy/rotas.d/*.caddy
+
 	reverse_proxy 127.0.0.1:__PORT__
 
 	header {
