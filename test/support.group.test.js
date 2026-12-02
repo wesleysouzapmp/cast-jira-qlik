@@ -82,14 +82,18 @@ test('validação: erros com mensagem (400 no servidor)', () => {
     [{ worklogs: [{ ...wls()[0], start: '22:00', minutes: 240 }, wls()[1]] }, /meia-noite/],
     [{ worklogs: [{ ...wls()[0], comment: 'x'.repeat(1001) }, wls()[1]] }, /1000/],
     [{ worklogs: [{ ...wls()[0], minutes: 180 }, wls()[1]] }, /Subtarefa 1: os apontamentos somam 3h/],
-    [{ worklogs: [wls()[0], { ...wls()[1], start: '11:00' }] }, /se sobrepõem/],
-    [{ dailyLimit: 420, worklogs: wls() }, /limite diário de 7h/],
     [{ worklogs: [{ ...wls()[0], sub: 5 }, wls()[1]] }, /subtarefa inválida/],
   ];
   for (const [o, re] of cases) {
     assert.throws(() => parse(o), (e) => e instanceof RangeError && re.test(e.message), JSON.stringify(o).slice(0, 90));
   }
   assert.throws(() => parse({}, { requireWorklogs: true }), /Monte as datas/);
+  // Choque entre os novos e dia acima do limite: a criação recusa; a prévia aceita e marca (dayReport).
+  const overlap = { worklogs: [wls()[0], { ...wls()[1], start: '11:00' }] };
+  assert.throws(() => parse(overlap, { requireWorklogs: true }), /se sobrepõem/);
+  assert.throws(() => parse({ dailyLimit: 420, worklogs: wls() }, { requireWorklogs: true }), /limite diário de 7h/);
+  assert.doesNotThrow(() => parse(overlap));
+  assert.doesNotThrow(() => parse({ dailyLimit: 420, worklogs: wls() }));
 });
 
 // ---------- situação da agrupadora ----------
@@ -167,11 +171,49 @@ test('prévia: propõe a grade de datas (dias úteis, feriado, batidas existente
   assert.equal(posts(q.jira, /\/worklog$/).length, 0);
 });
 
-test('prévia: grade enviada é checada contra o Jira (sobreposição e limite diário)', async () => {
+test('prévia: mostra o choque e o excesso do dia (sem recusar); a criação recusa sem gravar', async () => {
   const q = quickSetup({ worklogs: { 'QSENSE-1': [{ id: '1', author: { accountId: ME }, started: '2026-11-30T12:30:00.000-0300', timeSpentSeconds: 1800 }] } });
-  await assert.rejects(previewGroup(q.ctx, parse({ worklogs: wls() })), (e) => e instanceof ConflictError && /QSENSE-1 das 12:30/.test(e.message));
+  const p = await previewGroup(q.ctx, parse({ worklogs: wls() }));
+  assert.deepEqual(p.clashes, [{ index: 1, label: 'QSENSE-1', start: '12:30' }]);
+  assert.deepEqual(p.days.map((d) => [d.date, d.existingMinutes, d.newMinutes, d.totalMinutes, d.overBy]), [['2026-11-30', 30, 480, 510, 30]]);
+  await assert.rejects(createGroupFlow(q.ctx, parse({ worklogs: wls() }, { requireWorklogs: true })), (e) => e instanceof ConflictError && /QSENSE-1 das 12:30/.test(e.message));
   const q2 = quickSetup({ worklogs: { 'QSENSE-1': [{ id: '1', author: { accountId: ME }, started: '2026-11-30T17:00:00.000-0300', timeSpentSeconds: 1800 }] } });
-  await assert.rejects(previewGroup(q2.ctx, parse({ worklogs: wls() })), (e) => e instanceof ScopeError && /limite diário de 8h/.test(e.message));
+  const p2 = await previewGroup(q2.ctx, parse({ worklogs: wls() }));
+  assert.deepEqual(p2.clashes, []);
+  assert.equal(p2.days[0].overBy, 30);
+  await assert.rejects(createGroupFlow(q2.ctx, parse({ worklogs: wls() }, { requireWorklogs: true })), (e) => e instanceof ScopeError && /30\/11\/2026: 0h30 já apontadas ou automáticas \+ 8h passam do limite diário de 8h/.test(e.message));
+  assert.equal(issuePosts(q2.jira).length, 0);
+});
+
+test('automáticos ainda por gravar: entram na prévia, a proposta desvia deles e a criação recusa o excesso', async () => {
+  const q = quickSetup();
+  const autoStatus = async () => ({ paused: false, rules: [{ id: 'r1', key: 'SIJUD-9', summary: null, start: '17:00', minutes: 15, since: '2026-11-01', until: null, enabled: true }] });
+  const ctx = { ...q.ctx, autoStatus, today: () => '2026-11-30' };
+  const p = await previewGroup(ctx, parse({ worklogs: [{ sub: 0, date: '2026-11-30', start: '08:00', minutes: 240 }, { sub: 1, date: '2026-11-30', start: '13:00', minutes: 240 }] }));
+  assert.deepEqual(p.days.map((d) => [d.autoMinutes, d.totalMinutes, d.overBy]), [[15, 495, 15]]);
+  assert.deepEqual(p.days[0].auto, [{ label: 'SIJUD-9', start: '17:00', minutes: 15 }]);
+  // A proposta (sem grade) deixa espaço para o automático: 7h45 no 1º dia.
+  const prop = await previewGroup(ctx, parse());
+  assert.deepEqual(prop.days.map((d) => [d.date, d.newMinutes, d.overBy]), [['2026-11-30', 465, 0], ['2026-12-01', 15, 0]]);
+  await assert.rejects(createGroupFlow(ctx, parse({ worklogs: [{ sub: 0, date: '2026-11-30', start: '08:00', minutes: 240 }, { sub: 1, date: '2026-11-30', start: '13:00', minutes: 240 }] }, { requireWorklogs: true })),
+    (e) => e instanceof ScopeError && /0h15 já apontadas ou automáticas/.test(e.message));
+  // Regra que não dá para ler não impede a prévia.
+  const p2 = await previewGroup({ ...q.ctx, autoStatus: async () => { throw new Error('x'); } }, parse({ worklogs: wls() }));
+  assert.equal(p2.days[0].autoMinutes, 0);
+});
+
+test('sem apontar (logHours false): a criação faz só agrupadora e subtarefas', async () => {
+  const q = quickSetup();
+  const input = parse({ logHours: false, worklogs: wls() }, { requireWorklogs: true });
+  assert.equal(input.worklogs, null);
+  const p = await previewGroup(q.ctx, input);
+  assert.deepEqual([p.logHours, p.worklogs, p.days], [false, [], []]);
+  const out = await createGroupFlow(q.ctx, input);
+  assert.equal(out.group.status, 'created');
+  assert.deepEqual(out.subtasks.map((s) => s.status), ['created', 'created']);
+  assert.deepEqual(out.worklogs, []);
+  assert.equal(posts(q.jira, /\/worklog$/).length, 0);
+  assert.throws(() => parse({ logHours: 'não' }), /logHours/);
 });
 
 test('prévia: agrupadora diferente da que a tela viu = ConflictError; várias = ScopeError', async () => {

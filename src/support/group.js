@@ -3,7 +3,8 @@
 //
 // Regras de parada da criação:
 //  - Revalidação antes de gravar (épico do usuário, agrupadora como a tela viu, opções no
-//    createmeta, sobreposição e limite diário com o que já existe no Jira): erro lança
+//    createmeta, sobreposição e limite diário com o que já existe no Jira e com os apontamentos
+//    automáticos ainda por gravar): erro lança
 //    ScopeError/ConflictError/JiraError e nada é gravado.
 //  - Agrupadora falhou: nada mais é feito.
 //  - Subtarefa falhou: as outras continuam; os apontamentos dela não são feitos.
@@ -12,7 +13,7 @@ import { ScopeError, ConflictError } from '../worklog/service.js';
 import { validateActivity, validateTask } from './templates.js';
 import {
   GROUP_LIMITS, GROUP_CAT, PHASE_IDS, isWorkday, subtaskCount, shortageMessage, isValidPartition, majorityPhase, hoursProblems,
-  planCalendar, groupDescription, minutesByDay, addDaysIso, fmtHours,
+  planCalendar, groupDescription, minutesByDay, addDaysIso, fmtHours, autoPlanned, dayReport,
 } from '../shared/groupPlan.js';
 import { epicLabel } from './render.js';
 
@@ -86,8 +87,11 @@ export function parseGroupInput(body, catalog, { requireWorklogs = false } = {})
   const dailyLimit = body.dailyLimit ?? 480;
   if (!isInt(dailyLimit) || dailyLimit < 15 || dailyLimit > 1440) throw new RangeError('Limite diário inválido (minutos, de 15 a 1440).');
 
+  // logHours false: só cria a agrupadora e as subtarefas, sem apontar (a grade é ignorada).
+  if (body.logHours !== undefined && typeof body.logHours !== 'boolean') throw new RangeError('logHours deve ser true ou false.');
+  const logHours = body.logHours !== false;
   let worklogs = null;
-  if (body.worklogs !== undefined && body.worklogs !== null) {
+  if (logHours && body.worklogs !== undefined && body.worklogs !== null) {
     if (!Array.isArray(body.worklogs) || !body.worklogs.length || body.worklogs.length > MAX_WORKLOGS) throw new RangeError(`Envie de 1 a ${MAX_WORKLOGS} apontamentos.`);
     worklogs = body.worklogs.map((w, k) => {
       const where = `Apontamento ${k + 1}`;
@@ -104,18 +108,22 @@ export function parseGroupInput(body, catalog, { requireWorklogs = false } = {})
       const sum = worklogs.filter((w) => w.sub === i).reduce((t, w) => t + w.minutes, 0);
       if (sum !== s.minutes) throw new RangeError(`Subtarefa ${i + 1}: os apontamentos somam ${fmtHours(sum)}, mas a subtarefa tem ${fmtHours(s.minutes)}.`);
     });
-    const spans = worklogs.map((w) => ({ date: w.date, a: toMin(w.start), b: toMin(w.start) + w.minutes }));
-    for (let i = 0; i < spans.length; i++) {
-      for (let j = i + 1; j < spans.length; j++) {
-        if (spans[i].date === spans[j].date && spans[i].a < spans[j].b && spans[j].a < spans[i].b) throw new RangeError(`Os apontamentos ${i + 1} e ${j + 1} se sobrepõem em ${fmtDate(spans[i].date)}.`);
+    // Na criação, choque entre os novos e dia acima do limite param aqui; na prévia eles aparecem
+    // marcados (dayReport) para serem ajustados.
+    if (requireWorklogs) {
+      const spans = worklogs.map((w) => ({ date: w.date, a: toMin(w.start), b: toMin(w.start) + w.minutes }));
+      for (let i = 0; i < spans.length; i++) {
+        for (let j = i + 1; j < spans.length; j++) {
+          if (spans[i].date === spans[j].date && spans[i].a < spans[j].b && spans[j].a < spans[i].b) throw new RangeError(`Os apontamentos ${i + 1} e ${j + 1} se sobrepõem em ${fmtDate(spans[i].date)}.`);
+        }
+      }
+      for (const [date, min] of minutesByDay(worklogs)) {
+        if (min > dailyLimit) throw new RangeError(`${fmtDate(date)}: ${fmtHours(min)} passa do limite diário de ${fmtHours(dailyLimit)}.`);
       }
     }
-    for (const [date, min] of minutesByDay(worklogs)) {
-      if (min > dailyLimit) throw new RangeError(`${fmtDate(date)}: ${fmtHours(min)} passa do limite diário de ${fmtHours(dailyLimit)}.`);
-    }
-  } else if (requireWorklogs) throw new RangeError('Monte as datas dos apontamentos antes de confirmar.');
+  } else if (logHours && requireWorklogs) throw new RangeError('Monte as datas dos apontamentos antes de confirmar.');
 
-  return { epicKey: body.epicKey, group, activities, totalMinutes: total, subtasks, mode, ...(mode === 'percent' ? { percents: body.percents } : {}), startDate, startTime, dailyLimit, worklogs };
+  return { epicKey: body.epicKey, group, activities, totalMinutes: total, subtasks, mode, ...(mode === 'percent' ? { percents: body.percents } : {}), startDate, startTime, dailyLimit, logHours, worklogs };
 }
 
 // Épico do usuário (em aberto) e a situação da agrupadora dele.
@@ -139,7 +147,7 @@ export const conflictMessage = (epicKey, keys) => `O épico ${epicKey} tem mais 
 
 // Leituras comuns da prévia e da criação: épico, agrupadora (igual à que a tela viu), opções do
 // createmeta e a grade de apontamentos (proposta, se não veio) checada contra o Jira.
-async function check(ctx, input) {
+async function check(ctx, input, { strict = false } = {}) {
   const { supportService, worklogService } = ctx;
   const st = await groupStatus(ctx, input.epicKey);
   if (st.group.status === 'conflict') throw new ScopeError(conflictMessage(input.epicKey, st.group.keys));
@@ -155,16 +163,26 @@ async function check(ctx, input) {
     if (o.error) throw new ScopeError(`Subtarefa ${i + 1}: ${o.error}`);
   });
 
+  if (!input.logHours) return { st, prep, worklogs: [], unallocated: 0, report: { days: [], clashes: [] } };
   let worklogs = input.worklogs;
   let unallocated = 0;
   const minutes = input.subtasks.map((s) => s.minutes);
+  const today = ctx.today?.() ?? localToday();
+  const autoStatus = await readAutoStatus(ctx);
+  // Já apontado no Jira e automáticos ainda por gravar no período, como "ocupado" para a proposta.
+  const occupied = async (from, to, holidays) => {
+    const existing = await worklogService.myWorklogs(from, to);
+    const auto = autoPlanned(autoStatus, { from, to, today, holidays, existing });
+    const busy = [...existing, ...auto].map((b) => ({ date: b.date, startMin: toMin(b.start), endMin: Math.min(toMin(b.start) + b.minutes, 1440) }));
+    return { existing, auto, busy };
+  };
   if (!worklogs) {
-    // Proposta: distribui, lê feriados e apontamentos do período e redistribui até estabilizar.
+    // Proposta: distribui, lê feriados, apontamentos e automáticos do período e redistribui até estabilizar.
     let plan = planCalendar({ minutes, startDate: input.startDate, startTime: input.startTime, dailyLimit: input.dailyLimit });
     for (let round = 0; round < 3; round++) {
       const last = addDaysIso(plan.entries.at(-1)?.date ?? input.startDate, 14);
       const holidays = new Set((await worklogService.holidaysBetween(input.startDate, last)).keys());
-      const busy = await worklogService.busy(input.startDate, last);
+      const { busy } = await occupied(input.startDate, last, holidays);
       const next = planCalendar({ minutes, startDate: input.startDate, startTime: input.startTime, dailyLimit: input.dailyLimit, holidays, busy });
       const done = (next.entries.at(-1)?.date ?? '') <= last;
       plan = next;
@@ -172,39 +190,55 @@ async function check(ctx, input) {
     }
     unallocated = plan.unallocated;
     worklogs = plan.entries.map((e) => ({ ...e, comment: input.subtasks[e.sub].summary.slice(0, GROUP_LIMITS.comment) }));
-  } else {
-    const dates = worklogs.map((w) => w.date).sort();
-    // Só dias úteis: sem fim de semana nem feriado (os mesmos de Apontar horas).
-    const hol = await worklogService.holidaysBetween(dates[0], dates.at(-1));
-    const off = dates.find((d) => !isWorkday(d, new Set(hol.keys())));
-    if (off) throw new ScopeError(`${fmtDate(off)} não é dia útil${hol.has(off) ? ` (${hol.get(off)})` : ' (fim de semana)'}; ajuste a grade de datas.`);
-    const existing = await worklogService.myWorklogs(dates[0], dates.at(-1));
-    for (const w of worklogs) {
-      const a = toMin(w.start);
-      const hit = existing.find((b) => b.date === w.date && a < toMin(b.start) + b.minutes && toMin(b.start) < a + w.minutes);
-      if (hit) throw new ConflictError(`O apontamento de ${fmtDate(w.date)} às ${w.start} sobrepõe a batida ${hit.issueKey} das ${hit.start}; ajuste a grade de datas.`);
+  }
+  if (!worklogs.length) return { st, prep, worklogs, unallocated, report: { days: [], clashes: [] } };
+  const dates = worklogs.map((w) => w.date).sort();
+  // Só dias úteis: sem fim de semana nem feriado (os mesmos de Apontar horas).
+  const hol = await worklogService.holidaysBetween(dates[0], dates.at(-1));
+  const holidays = new Set(hol.keys());
+  const off = dates.find((d) => !isWorkday(d, holidays));
+  if (off) throw new ScopeError(`${fmtDate(off)} não é dia útil${hol.has(off) ? ` (${hol.get(off)})` : ' (fim de semana)'}; ajuste a grade de datas.`);
+  const { existing, auto } = await occupied(dates[0], dates.at(-1), holidays);
+  const report = dayReport({ worklogs, existing, auto, dailyLimit: input.dailyLimit });
+  if (strict) {
+    const c = report.clashes[0];
+    if (c) {
+      const w = worklogs[c.index];
+      throw new ConflictError(`O apontamento de ${fmtDate(w.date)} às ${w.start} sobrepõe ${c.label} das ${c.start}; ajuste a grade de datas.`);
     }
-    const newByDay = minutesByDay(worklogs);
-    for (const [date, min] of newByDay) {
-      const old = existing.filter((b) => b.date === date).reduce((s, b) => s + b.minutes, 0);
-      if (old + min > input.dailyLimit) throw new ScopeError(`${fmtDate(date)}: ${fmtHours(old)} já apontadas + ${fmtHours(min)} passam do limite diário de ${fmtHours(input.dailyLimit)}.`);
+    const d = report.days.find((x) => x.overBy > 0);
+    if (d) {
+      const other = d.existingMinutes + d.autoMinutes;
+      throw new ScopeError(`${fmtDate(d.date)}: ${fmtHours(other)} já apontadas ou automáticas + ${fmtHours(d.newMinutes)} passam do limite diário de ${fmtHours(input.dailyLimit)}.`);
     }
   }
-  return { st, prep, worklogs, unallocated };
+  return { st, prep, worklogs, unallocated, report };
 }
 
-const view = (input, st, worklogs, unallocated) => ({
+// Regras de apontamento automático do usuário ({ paused, rules }) ou null se não der para ler.
+async function readAutoStatus(ctx) {
+  if (!ctx.autoStatus) return null;
+  try { return await ctx.autoStatus(); } catch { return null; }
+}
+
+// Hoje no fuso -03:00 (AAAA-MM-DD).
+const localToday = () => new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+
+const view = (input, st, worklogs, unallocated, report) => ({
   epic: st.epic,
   group: input.group.key ? { status: 'existing', key: st.group.key, url: st.group.url, summary: st.group.summary } : { status: 'new', summary: input.group.summary },
   subtasks: input.subtasks.map(({ cat, size, summary, description, phase, minutes, activities }) => ({ cat, size, summary, description, phase, minutes, activities })),
+  logHours: input.logHours,
   worklogs,
   unallocated,
+  days: report.days,
+  clashes: report.clashes,
 });
 
 // Prévia: nada é gravado.
 export async function previewGroup(ctx, input) {
-  const { st, worklogs, unallocated } = await check(ctx, input);
-  return view(input, st, worklogs, unallocated);
+  const { st, worklogs, unallocated, report } = await check(ctx, input);
+  return view(input, st, worklogs, unallocated, report);
 }
 
 // Criação na fila única do usuário. Resposta: { group, subtasks: [{ index, status, key?, error? }],
@@ -215,7 +249,7 @@ export function createGroupFlow(ctx, input) {
 
 async function createNow(ctx, input) {
   const { supportService, worklogService } = ctx;
-  const { st, prep, worklogs } = await check(ctx, input);
+  const { st, prep, worklogs } = await check(ctx, input, { strict: true });
   const epic = { key: st.epic.key, fields: { summary: st.epic.summary } };
   const skipAll = () => ({
     subtasks: input.subtasks.map((_, index) => ({ index, status: 'skipped' })),

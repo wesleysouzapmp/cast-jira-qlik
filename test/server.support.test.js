@@ -211,7 +211,7 @@ test('POST /group: exige a grade; cria tudo, guarda o rascunho usado e audita se
       { cat: 'CAT-105', size: 'M', minutes: 240, phase: 'analise', key: 'QSENSE-901', status: 'created' },
       { cat: 'CAT-200', size: 'G', minutes: 240, phase: 'testes', key: 'QSENSE-902', status: 'created' },
     ],
-    totalMinutes: 480, worklogs: 2, worklogsCreated: 2,
+    totalMinutes: 480, logHours: true, worklogs: 2, worklogsCreated: 2,
   });
   assert.doesNotMatch(JSON.stringify(d), /secret/);
 });
@@ -224,4 +224,16 @@ test('POST /group: Origin externo 403; sobreposição com o Jira 409 sem gravar'
   assert.equal(res.status, 409);
   assert.equal(t.jira.calls.filter((c) => c.method === 'POST' && c.path === '/rest/api/3/issue').length, 0);
   assert.equal(audits(t.db).length, 0);
+});
+
+test('POST /group sem apontar (logHours false): sem grade, só agrupadora e subtarefas; auditoria marca', async () => {
+  const t = await setup();
+  const res = await t.json('POST', '/api/support/group', groupBody({ logHours: false }));
+  assert.equal(res.status, 200);
+  const out = await res.json();
+  assert.equal(out.group.status, 'created');
+  assert.deepEqual(out.subtasks.map((s) => s.status), ['created', 'created']);
+  assert.deepEqual(out.worklogs, []);
+  const [[, d]] = audits(t.db);
+  assert.deepEqual([d.logHours, d.worklogs, d.worklogsCreated], [false, 0, 0]);
 });

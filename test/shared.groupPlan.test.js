@@ -304,3 +304,60 @@ test('keepEditedPicks: tamanho editado só fica se o CAT resultante é o mesmo c
   assert.deepEqual(keepEditedPicks([{ cat: 'CAT-166', size: 'M', warning: '' }], [{ cat: 'CAT-166', size: 'P', sizeEdited: true }]),
     [{ cat: 'CAT-166', size: 'P', warning: '', catEdited: false, sizeEdited: true }]);
 });
+
+import { autoPlanned, dayReport } from '../src/shared/groupPlan.js';
+
+const rule = (o = {}) => ({ id: 'r1', key: 'SIJUD-9', summary: null, start: '09:00', minutes: 15, since: '2026-11-01', until: null, enabled: true, ...o });
+
+test('automáticos previstos: dias úteis da vigência, de hoje em diante, sem o que já está gravado', () => {
+  const holidays = new Set(['2026-12-03']);
+  const existing = [{ issueKey: 'SIJUD-9', date: '2026-12-02', start: '09:00', minutes: 15 }];
+  const out = autoPlanned({ paused: false, rules: [rule(), rule({ id: 'r2', key: null, summary: 'Daily {MM/AAAA}', start: '17:00', until: '2026-12-02' }), rule({ id: 'r3', enabled: false })] },
+    { from: '2026-11-30', to: '2026-12-07', today: '2026-12-01', holidays, existing });
+  assert.deepEqual(out.map((a) => `${a.date} ${a.start} ${a.minutes} ${a.label}`), [
+    '2026-12-01 09:00 15 SIJUD-9',
+    '2026-12-04 09:00 15 SIJUD-9',
+    '2026-12-07 09:00 15 SIJUD-9',
+    '2026-12-01 17:00 15 Daily 12/2026',
+    '2026-12-02 17:00 15 Daily 12/2026',
+  ]);
+  assert.deepEqual(autoPlanned({ paused: true, rules: [rule()] }, { from: '2026-12-01', to: '2026-12-01', today: '2026-12-01' }), []);
+  assert.deepEqual(autoPlanned(null, { from: '2026-12-01', to: '2026-12-01', today: '2026-12-01' }), []);
+  assert.deepEqual(autoPlanned({ paused: false, rules: [rule({ since: '2026-12-05' })] }, { from: '2026-12-01', to: '2026-12-04', today: '2026-12-01' }), []);
+});
+
+test('horas por dia: soma o já apontado, os automáticos e os novos; marca o excesso e os choques', () => {
+  const worklogs = [
+    { sub: 0, date: '2026-12-01', start: '08:00', minutes: 240 },
+    { sub: 1, date: '2026-12-01', start: '12:00', minutes: 240 },
+    { sub: 1, date: '2026-12-02', start: '08:00', minutes: 120 },
+  ];
+  const existing = [
+    { issueKey: 'SIJUD-1', date: '2026-12-01', start: '16:00', minutes: 60 },
+    { issueKey: 'SIJUD-2', date: '2026-12-02', start: '09:00', minutes: 60 },
+    { issueKey: 'SIJUD-3', date: '2026-12-09', start: '09:00', minutes: 60 },
+  ];
+  const auto = [{ date: '2026-12-01', start: '17:00', minutes: 15, label: 'Daily' }];
+  const r = dayReport({ worklogs, existing, auto, dailyLimit: 480 });
+  assert.deepEqual(r.days.map((d) => [d.date, d.existingMinutes, d.autoMinutes, d.newMinutes, d.totalMinutes, d.overBy]), [
+    ['2026-12-01', 60, 15, 480, 555, 75],
+    ['2026-12-02', 60, 0, 120, 180, 0],
+  ]);
+  assert.deepEqual(r.days[0].existing, [{ label: 'SIJUD-1', start: '16:00', minutes: 60 }]);
+  assert.deepEqual(r.days[0].auto, [{ label: 'Daily', start: '17:00', minutes: 15 }]);
+  // 12:00–16:00 não choca com 16:00; 08:00–10:00 choca com SIJUD-2 às 09:00.
+  assert.deepEqual(r.clashes, [{ index: 2, label: 'SIJUD-2', start: '09:00' }]);
+  const auto2 = dayReport({ worklogs: [{ sub: 0, date: '2026-12-01', start: '17:00', minutes: 60 }], existing: [], auto, dailyLimit: 480 });
+  assert.deepEqual(auto2.clashes, [{ index: 0, label: 'Daily (automático)', start: '17:00' }]);
+});
+
+test('automáticos previstos: agendador desligado não conta; {MM/AAAA} vira o mês do dia', () => {
+  assert.deepEqual(autoPlanned({ disabled: true, paused: false, rules: [rule()] }, { from: '2026-12-01', to: '2026-12-01', today: '2026-12-01' }), []);
+  const out = autoPlanned({ paused: false, rules: [rule({ key: null, summary: 'Daily - {MM/AAAA}' })] }, { from: '2026-12-01', to: '2026-12-01', today: '2026-12-01' });
+  assert.equal(out[0].label, 'Daily - 12/2026');
+});
+
+test('horas por dia: dois apontamentos novos no mesmo horário também são choque', () => {
+  const r = dayReport({ worklogs: [{ sub: 0, date: '2026-12-01', start: '08:00', minutes: 120 }, { sub: 1, date: '2026-12-01', start: '09:00', minutes: 60 }] });
+  assert.deepEqual(r.clashes, [{ index: 1, label: 'apontamento 1', start: '08:00' }]);
+});

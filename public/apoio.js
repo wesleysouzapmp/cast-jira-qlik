@@ -205,7 +205,9 @@ function newWizard(epicKey) {
     // draft: subtarefas do rascunho carregado ([{ cat, size }]) ou null.
     activities: [{ action: '', text: '', origin: null }], draft: null, totalText: '', blocks: null, subs: [], picks: [],
     mode: 'percent', percents: { ...DEFAULT_PERCENT }, manual: [], startDate: isoLocal(new Date()), startTime: '08:00', limit: dailyLimit(),
-    worklogs: null, preview: null, templateId: null, busy: false, draftName: '', draftPublic: false,
+    // logHours: apontar as horas ao criar (false = só agrupadora e subtarefas). stale: a grade mudou
+    // depois da prévia (Confirmar espera Atualizar prévia).
+    logHours: true, worklogs: null, preview: null, stale: false, templateId: null, busy: false, draftName: '', draftPublic: false,
   };
 }
 
@@ -267,14 +269,25 @@ function stepProblem() {
       return '';
     }
     case 4: {
+      if (!wz.logHours) return '';
       const hp = hoursProblems(subMinutes(), totalMin());
       if (hp.length) return hp[0];
       if (wz.mode === 'percent' && PHASES.reduce((s, p) => s + (Number(wz.percents[p.id]) || 0), 0) !== 100) return 'Os percentuais precisam somar 100%.';
       if (!wz.worklogs) return 'Clique em Montar datas.';
       return gridProblem();
     }
-    default:
-      return wz.preview ? '' : 'Montando a prévia…';
+    default: {
+      const p = wz.preview;
+      if (!p) return 'Montando a prévia…';
+      if (!p.logHours) return '';
+      if (wz.stale) return 'A grade mudou: clique em Atualizar prévia.';
+      const g = gridProblem();
+      if (g) return g;
+      if (p.clashes.length) return 'Há apontamento no horário de outro; ajuste a grade e atualize a prévia.';
+      const over = p.days.find((d) => d.overBy > 0);
+      if (over) return `${fmtDate(over.date)} passa ${fmtHours(over.overBy)} do limite de ${fmtHours(wz.limit)}; ajuste a grade e atualize a prévia.`;
+      return '';
+    }
   }
 }
 
@@ -538,7 +551,17 @@ function stepWorklogs() {
     r.addEventListener('change', () => { wz.mode = value; if (value === 'manual' && !wz.manual.length) wz.manual = percentSplit().minutes.map(formatDuration); invalidate(); renderWizard(); });
     return el('label', { class: 'inline' }, r, text);
   };
-  const parts = [el('div', { class: 'tk-tools' }, el('strong', {}, 'Modo de divisão'), mode('percent', 'Dividir por percentual'), mode('manual', 'Uma a uma'))];
+  const log = (value, text) => {
+    const r = el('input', { type: 'radio', name: 'wzLog', value: String(value), checked: wz.logHours === value });
+    r.addEventListener('change', () => { wz.logHours = value; wz.preview = null; renderWizard(); });
+    return el('label', { class: 'inline' }, r, text);
+  };
+  const ask = el('div', { class: 'tk-tools', role: 'radiogroup', 'aria-label': 'Apontar as horas agora?' }, el('strong', {}, 'Apontar as horas agora?'), log(true, 'Sim'), log(false, 'Não, só criar as subtarefas'));
+  if (!wz.logHours) {
+    const n = wz.subs.length;
+    return [ask, el('p', { class: 'help' }, `Serão criadas a agrupadora e ${n} ${n === 1 ? 'subtarefa' : 'subtarefas'}, sem apontamento. As horas podem ser lançadas depois em Apontar horas ou no calendário de Meus apontamentos.`)];
+  }
+  const parts = [ask, el('div', { class: 'tk-tools' }, el('strong', {}, 'Modo de divisão'), mode('percent', 'Dividir por percentual'), mode('manual', 'Uma a uma'))];
   const hoursInfo = el('div', { class: 'muted' });
   const showHours = () => {
     const mins = subMinutes();
@@ -577,6 +600,7 @@ async function buildGrid() {
   try {
     const r = await api('/api/support/group/preview', requestBody({ withGrid: false }));
     wz.worklogs = r.worklogs.map((w) => ({ sub: w.sub, date: w.date, start: w.start, dur: formatDuration(w.minutes), comment: w.comment }));
+    if (wz.step === 5) { wz.preview = r; wz.stale = false; }
     if (r.unallocated) showError(`Não coube ${fmtHours(r.unallocated)} na distribuição; ajuste a grade.`, 'wzError');
   } catch (e) {
     err = e;
@@ -588,42 +612,50 @@ async function buildGrid() {
   if (err) await recheckGroup(err);
 }
 
-function gridView() {
+// Grade editável (passo 5 e prévia). Na prévia, mexer nela pede Atualizar prévia antes de confirmar.
+function gridView({ clashes = [] } = {}) {
+  const touched = () => { if (wz.step === 5) wz.stale = true; };
+  const clashOf = new Map(clashes.map((c) => [c.index, c]));
   const rows = wz.worklogs.map((w, k) => {
     const sub = el('select', { 'aria-label': 'Subtarefa' }, ...wz.subs.map((_, i) => el('option', { value: String(i) }, `Subtarefa ${i + 1}`)));
     sub.value = String(w.sub);
-    sub.addEventListener('change', () => { w.sub = Number(sub.value); refreshNav(); });
+    sub.addEventListener('change', () => { w.sub = Number(sub.value); touched(); refreshNav(); });
     const remove = el('button', { type: 'button', class: 'link' }, 'remover');
-    remove.addEventListener('click', () => { wz.worklogs.splice(k, 1); renderWizard(); });
-    return el('tr', {},
+    remove.addEventListener('click', () => { wz.worklogs.splice(k, 1); touched(); renderWizard(); });
+    const c = clashOf.get(k);
+    return el('tr', { class: c ? 'over' : '' },
       el('td', {}, sub),
-      el('td', {}, textInput(w.date, { type: 'date', 'aria-label': 'Data' }, (v) => { w.date = v; })),
-      el('td', {}, textInput(w.start, { type: 'time', step: 900, 'aria-label': 'Início' }, (v) => { w.start = v; })),
-      el('td', {}, textInput(w.dur, { class: 'short', 'aria-label': 'Duração' }, (v) => { w.dur = v; })),
-      el('td', {}, textInput(w.comment, { maxLength: GROUP_LIMITS.comment, 'aria-label': 'Comentário' }, (v) => { w.comment = v; })),
-      el('td', {}, remove));
+      el('td', {}, textInput(w.date, { type: 'date', 'aria-label': 'Data' }, (v) => { w.date = v; touched(); })),
+      el('td', {}, textInput(w.start, { type: 'time', step: 900, 'aria-label': 'Início' }, (v) => { w.start = v; touched(); })),
+      el('td', {}, textInput(w.dur, { class: 'short', 'aria-label': 'Duração' }, (v) => { w.dur = v; touched(); })),
+      el('td', {}, textInput(w.comment, { maxLength: GROUP_LIMITS.comment, 'aria-label': 'Comentário' }, (v) => { w.comment = v; touched(); })),
+      el('td', {}, remove, c ? el('div', { class: 'bad' }, `bate com ${c.label} às ${c.start}`) : ''));
   });
   const add = el('button', { type: 'button', class: 'link' }, '+ Adicionar apontamento');
-  add.addEventListener('click', () => { const last = wz.worklogs.at(-1); wz.worklogs.push({ sub: last?.sub ?? 0, date: last?.date ?? wz.startDate, start: '08:00', dur: '1h', comment: wz.subs[last?.sub ?? 0].summary }); renderWizard(); });
+  add.addEventListener('click', () => { const last = wz.worklogs.at(-1); wz.worklogs.push({ sub: last?.sub ?? 0, date: last?.date ?? wz.startDate, start: '08:00', dur: '1h', comment: wz.subs[last?.sub ?? 0].summary }); touched(); renderWizard(); });
   return el('div', {},
-    el('table', { class: 'small' }, el('thead', {}, el('tr', {}, ...['Subtarefa', 'Data', 'Início', 'Duração', 'Comentário', ''].map((h) => el('th', {}, h)))), el('tbody', {}, ...rows)),
+    el('table', { class: 'small wz-grid' }, el('thead', {}, el('tr', {}, ...['Subtarefa', 'Data', 'Início', 'Duração', 'Comentário', ''].map((h) => el('th', {}, h)))), el('tbody', {}, ...rows)),
     el('div', { class: 'tk-tools' }, add));
 }
 
 // Corpo da prévia/criação (o servidor revalida tudo).
 function requestBody({ withGrid = true } = {}) {
-  const mins = subMinutes();
   const toMin = (s) => parseDuration(s) ?? 0;
+  // Sem apontar, as horas só definem as subtarefas: vai a divisão padrão por percentual.
+  const split = wz.logHours ? null : splitByPercent(totalMin(), wz.subs.map((s) => s.phase), DEFAULT_PERCENT).minutes;
+  const mins = split ?? subMinutes();
   return {
     epicKey: wz.epicKey,
     group: wz.status.status === 'existing' ? { key: wz.status.key } : { summary: wz.groupSummary.trim() },
     activities: wz.activities.map((a) => ({ action: a.action, text: a.text.trim() })),
     totalMinutes: totalMin(),
     subtasks: wz.subs.map((s, i) => ({ activities: s.activities, cat: s.cat, size: s.size, summary: s.summary.trim(), description: s.description.trim(), minutes: mins[i] })),
-    mode: wz.mode,
-    ...(wz.mode === 'percent' ? { percents: Object.fromEntries(PHASES.map((p) => [p.id, Number(wz.percents[p.id]) || 0])) } : {}),
-    startDate: wz.startDate, startTime: wz.startTime, dailyLimit: wz.limit,
-    ...(withGrid && wz.worklogs ? { worklogs: wz.worklogs.map((w) => ({ sub: w.sub, date: w.date, start: w.start, minutes: toMin(w.dur), comment: w.comment.trim() })) } : {}),
+    ...(split ? { mode: 'percent', percents: { ...DEFAULT_PERCENT } } : {
+      mode: wz.mode,
+      ...(wz.mode === 'percent' ? { percents: Object.fromEntries(PHASES.map((p) => [p.id, Number(wz.percents[p.id]) || 0])) } : {}),
+    }),
+    startDate: wz.startDate, startTime: wz.startTime, dailyLimit: wz.limit, logHours: wz.logHours,
+    ...(withGrid && wz.logHours && wz.worklogs ? { worklogs: wz.worklogs.map((w) => ({ sub: w.sub, date: w.date, start: w.start, minutes: toMin(w.dur), comment: w.comment.trim() })) } : {}),
     ...(wz.templateId ? { templateId: wz.templateId } : {}),
   };
 }
@@ -642,17 +674,21 @@ async function recheckGroup(e) {
   renderWizard();
 }
 
-async function loadPreview() {
-  wz.preview = null;
+// stay: atualização feita na própria prévia (um erro mantém a prévia, marcada como desatualizada).
+async function loadPreview({ stay = false } = {}) {
+  if (!stay) wz.preview = null;
   wz.busy = true;
+  showError('', 'wzError');
   renderWizard();
   let err = null;
   try {
     wz.preview = await api('/api/support/group/preview', requestBody());
+    wz.stale = false;
   } catch (e) {
     err = e;
     showError(e.message, 'wzError');
-    wz.step = 4;
+    if (stay) wz.stale = true;
+    else wz.step = 4;
   } finally {
     wz.busy = false;
     renderWizard();
@@ -660,21 +696,44 @@ async function loadPreview() {
   if (err) await recheckGroup(err);
 }
 
-// Passo 6: prévia.
+// Passo 6: prévia. Com apontamento: horas de cada dia (já apontado, automáticos, novos) e a grade
+// editável para ajustar dia que passa do limite ou horário que bate com outro.
 function stepPreview() {
   const p = wz.preview;
   if (!p) return [el('p', { class: 'muted' }, 'Conferindo com o Jira…')];
   const g = p.group.status === 'existing'
     ? el('li', {}, 'Usar a agrupadora ', link(p.group.key, p.group.url), ` — ${p.group.summary}`)
     : el('li', {}, `Criar a agrupadora “${p.group.summary.replaceAll('{EPICO}', () => p.epic.label)}” (Apoio › CAT-87), pai ${p.epic.key}.`);
-  const byDay = new Map();
-  for (const w of p.worklogs) byDay.set(w.date, [...(byDay.get(w.date) ?? []), w]);
-  return [el('p', { class: 'muted' }, 'Nada é gravado antes de confirmar. Ordem: agrupadora → subtarefas, uma por vez → apontamentos.'),
+  const head = [el('p', { class: 'muted' }, `Nada é gravado antes de confirmar. Ordem: agrupadora → subtarefas, uma por vez${p.logHours ? ' → apontamentos' : ''}.`),
     el('ol', { class: 'dp-new-steps' }, g,
-      ...p.subtasks.map((s, i) => el('li', {}, `Subtarefa ${i + 1}: “${s.summary}” — ${s.cat}, tamanho ${s.size}, ${PHASE_LABEL[s.phase]}, ${fmtHours(s.minutes)}.`))),
-    el('strong', {}, 'Apontamentos por dia'),
-    el('ul', { class: 'dp-new-steps' }, ...[...byDay].map(([d, list]) => el('li', {}, `${fmtDate(d)}: `,
-      list.map((w) => `${w.start} ${fmtHours(w.minutes)} (subtarefa ${w.sub + 1})`).join(' · '))))];
+      ...p.subtasks.map((s, i) => el('li', {}, `Subtarefa ${i + 1}: “${s.summary}” — ${s.cat}, tamanho ${s.size}, ${PHASE_LABEL[s.phase]}${p.logHours ? `, ${fmtHours(s.minutes)}` : ''}.`)))];
+  if (!p.logHours) return [...head, el('p', { class: 'help' }, 'Sem apontamentos: as horas ficam para depois.')];
+  const list = (items) => items.map((x) => `${x.label} ${x.start} ${fmtHours(x.minutes)}`).join(' · ');
+  const cell = (min, items) => el('td', {}, min ? fmtHours(min) : '—', items.length ? el('div', { class: 'muted' }, list(items)) : '');
+  const rows = p.days.map((d) => el('tr', { class: d.overBy ? 'over' : '' },
+    el('td', {}, fmtDate(d.date)),
+    cell(d.existingMinutes, d.existing),
+    cell(d.autoMinutes, d.auto),
+    el('td', {}, fmtHours(d.newMinutes)),
+    el('td', {}, fmtHours(d.totalMinutes)),
+    el('td', {}, d.overBy ? el('span', { class: 'bad' }, `passa ${fmtHours(d.overBy)} das ${fmtHours(wz.limit)}`) : el('span', { class: 'ok' }, 'ok'))));
+  const refresh = el('button', { type: 'button', disabled: wz.busy }, 'Atualizar prévia');
+  refresh.addEventListener('click', () => {
+    const g2 = gridProblem();
+    if (g2) showError(g2, 'wzError');
+    else loadPreview({ stay: true });
+  });
+  const redo = el('button', { type: 'button', disabled: wz.busy, title: 'Monta a grade de novo, desviando do que já está apontado e dos automáticos' }, 'Refazer datas automaticamente');
+  redo.addEventListener('click', buildGrid);
+  return [...head,
+    el('strong', {}, `Horas por dia (limite de ${fmtHours(wz.limit)})`),
+    el('table', { class: 'small wz-days' },
+      el('thead', {}, el('tr', {}, ...['Data', 'Já apontado', 'Automáticos previstos', 'Novos', 'Total', 'Situação'].map((h) => el('th', {}, h)))),
+      el('tbody', {}, ...rows)),
+    wz.stale ? el('p', { class: 'tk-note' }, 'A grade mudou depois desta prévia: clique em Atualizar prévia.') : '',
+    el('strong', {}, 'Apontamentos (ajuste aqui se precisar)'),
+    gridView({ clashes: wz.stale ? [] : p.clashes }),
+    el('div', { class: 'tk-tools' }, refresh, redo)];
 }
 
 async function confirmCreate() {
@@ -726,13 +785,13 @@ async function retryFailed() {
     if (s.status === 'created') continue;
     const i = s.index;
     const sub = base.subtasks[i];
-    const mine = base.worklogs.map((w, k) => ({ w, k })).filter(({ w }) => w.sub === i);
+    const mine = (base.worklogs ?? []).map((w, k) => ({ w, k })).filter(({ w }) => w.sub === i);
     const { percents, ...rest } = base;
     const req = {
       ...rest, group: { key: wz.status.key }, mode: 'manual',
       activities: sub.activities.map((k) => base.activities[k]), totalMinutes: sub.minutes,
       subtasks: [{ ...sub, activities: sub.activities.map((_, j) => j) }],
-      worklogs: mine.map(({ w }) => ({ ...w, sub: 0 })),
+      ...(base.logHours ? { worklogs: mine.map(({ w }) => ({ ...w, sub: 0 })) } : {}),
     };
     try {
       const out = await api('/api/support/group', req);
@@ -771,8 +830,10 @@ function resultView() {
   if (r.worklogs.some((w) => w.status === 'error') && !failed) extra.push(el('p', { class: 'help' }, 'Os apontamentos com erro podem ser lançados nas subtarefas pela tela Apontar horas.'));
   return [el('strong', {}, 'Resultado'),
     el('ul', { class: 'dp-new-steps' }, line('Agrupadora', r.group), ...r.subtasks.map((s, i) => line(`Subtarefa ${i + 1}`, s))),
-    el('strong', {}, 'Apontamentos'),
-    el('ul', { class: 'dp-new-steps' }, ...r.worklogs.map(wl)), ...extra];
+    ...(r.worklogs.length
+      ? [el('strong', {}, 'Apontamentos'), el('ul', { class: 'dp-new-steps' }, ...r.worklogs.map(wl))]
+      : [el('p', { class: 'muted' }, 'Sem apontamentos: as horas podem ser lançadas depois em Apontar horas.')]),
+    ...extra];
 }
 
 async function next() {

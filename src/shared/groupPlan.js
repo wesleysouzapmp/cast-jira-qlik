@@ -330,3 +330,63 @@ export function minutesByDay(entries) {
   for (const e of entries) out.set(e.date, (out.get(e.date) ?? 0) + e.minutes);
   return out;
 }
+
+// Apontamentos automáticos que ainda vão ser gravados entre from e to: regras ativas (sem pausa
+// geral), nos dias úteis da vigência, de hoje em diante. Um dia em que já há apontamento no horário
+// da regra fica de fora (já foi gravado, ou a regra não grava por cima). status: o do agendador
+// ({ paused, rules }). Saída: [{ date, start, minutes, label }].
+export function autoPlanned(status, { from, to, today, holidays = new Set(), existing = [] }) {
+  if (!status || status.paused || status.disabled || !Array.isArray(status.rules)) return [];
+  const out = [];
+  for (const r of status.rules) {
+    if (!r?.enabled) continue;
+    let date = [from, today, r.since].filter(Boolean).sort().at(-1);
+    const last = r.until && r.until < to ? r.until : to;
+    const a = toMin(r.start);
+    for (; date <= last; date = addDaysIso(date, 1)) {
+      if (!isWorkday(date, holidays)) continue;
+      if (existing.some((e) => e.date === date && a < toMin(e.start) + e.minutes && toMin(e.start) < a + r.minutes)) continue;
+      out.push({ date, start: r.start, minutes: r.minutes, label: r.key ?? (r.summary ? monthText(r.summary, date) : 'automático') });
+    }
+  }
+  return out;
+}
+
+// {MM/AAAA}, {MM} e {AAAA} do título da regra com o mês do dia (como o agendador faz).
+function monthText(text, date) {
+  const [y, m] = date.split('-');
+  return text.replaceAll('{MM/AAAA}', `${m}/${y}`).replaceAll('{MM}', m).replaceAll('{AAAA}', y);
+}
+
+// Horas de cada dia que recebe apontamento novo: já apontado no Jira (existing: { issueKey, date,
+// start, minutes }), automáticos previstos (auto) e os novos (worklogs). overBy: quanto passa do
+// limite diário (0 = cabe). clashes: apontamento novo (index) que bate no horário de outro (já
+// apontado, automático ou um novo anterior).
+export function dayReport({ worklogs, existing = [], auto = [], dailyLimit = 480 }) {
+  const others = [
+    ...existing.map((e) => ({ date: e.date, start: e.start, minutes: e.minutes, label: e.issueKey })),
+    ...auto.map((e) => ({ date: e.date, start: e.start, minutes: e.minutes, label: `${e.label} (automático)` })),
+  ];
+  const clashes = [];
+  worklogs.forEach((w, index) => {
+    const a = toMin(w.start);
+    // Também contra os novos anteriores a ele (dois novos no mesmo horário).
+    const earlier = worklogs.slice(0, index).map((o, k) => ({ ...o, label: `apontamento ${k + 1}` }));
+    const hit = [...others, ...earlier].find((o) => o.date === w.date && a < toMin(o.start) + o.minutes && toMin(o.start) < a + w.minutes);
+    if (hit) clashes.push({ index, label: hit.label, start: hit.start });
+  });
+  const sum = (list) => list.reduce((s, x) => s + x.minutes, 0);
+  const brief = (x, label) => ({ label: label(x), start: x.start, minutes: x.minutes });
+  const days = [...minutesByDay(worklogs)].sort(([x], [y]) => x.localeCompare(y)).map(([date, newMinutes]) => {
+    const ex = existing.filter((e) => e.date === date);
+    const au = auto.filter((e) => e.date === date);
+    const totalMinutes = sum(ex) + sum(au) + newMinutes;
+    return {
+      date,
+      existing: ex.map((e) => brief(e, (x) => x.issueKey)), existingMinutes: sum(ex),
+      auto: au.map((e) => brief(e, (x) => x.label)), autoMinutes: sum(au),
+      newMinutes, totalMinutes, overBy: Math.max(0, totalMinutes - dailyLimit),
+    };
+  });
+  return { days, clashes };
+}

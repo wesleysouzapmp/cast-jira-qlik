@@ -268,6 +268,12 @@ dialog.wide { width: min(1040px, calc(100vw - 32px)); }
 .tk-row textarea { min-height: 56px; }
 .tk-note { font-size: 12px; color: var(--warn); }
 .tk-tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+/* Prévia da tarefa de apoio: horas por dia e linhas que passam do limite ou batem com outro horário. */
+.wz-days, .wz-grid { margin: 6px 0 12px; }
+.wz-days td .muted { font-size: 12px; }
+.wz-days tr.over td, .wz-grid tr.over td { background: var(--err-bg); }
+.wz-days .bad, .wz-grid .bad { color: var(--err); font-weight: 500; }
+.wz-days .ok { color: var(--ok); }
 .tpl-pick { margin-bottom: 8px; }
 #templateDialog .form-row input[type=text] { min-width: 280px; }
 #templateDialog .form-row input[type=checkbox] { min-width: 0; }

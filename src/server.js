@@ -115,7 +115,7 @@ function makeGuard({ jira = true } = {}) {
 // Rotas das "Tarefas de apoio" e dos rascunhos (antigos modelos).
 // Rascunhos: só o admin cria, edita e exclui (qualquer um, inclusive os antigos de outros donos);
 // os demais veem os públicos e os próprios, só para usar no assistente. Privado de outra pessoa: 404.
-function registerSupportRoutes(app, { audit, catalog, templates, users, db }) {
+function registerSupportRoutes(app, { audit, catalog, templates, users, db, autoRunner }) {
   const handle = makeGuard();
   const local = makeGuard({ jira: false });
   const catalogItems = () => catalog?.get().items ?? [];
@@ -193,13 +193,15 @@ function registerSupportRoutes(app, { audit, catalog, templates, users, db }) {
   }));
 
   // Prévia (passos 5 e 6): revalida tudo e propõe a grade de datas se ela não veio. Nada é gravado.
-  app.post('/api/support/group/preview', handle((req, ctx) => previewGroup(ctx, checked(parseGroupInput)(req.body, catalogItems()))));
+  // Os apontamentos automáticos ainda por gravar contam no limite do dia (prévia e criação).
+  const withAuto = (req, ctx) => ({ ...ctx, autoStatus: autoRunner ? () => autoRunner.schedulerFor(req.user.id).status() : null });
+  app.post('/api/support/group/preview', handle((req, ctx) => previewGroup(withAuto(req, ctx), checked(parseGroupInput)(req.body, catalogItems()))));
 
   // Criação: agrupadora → subtarefas → apontamentos, na fila única do usuário. templateId (opcional):
   // rascunho usado, guardado como o último.
   app.post('/api/support/group', handle(async (req, ctx) => {
     const input = checked(parseGroupInput)(req.body, catalogItems(), { requireWorklogs: true });
-    const out = await createGroupFlow(ctx, input);
+    const out = await createGroupFlow(withAuto(req, ctx), input);
     const tid = typeof req.body?.templateId === 'string' && req.body.templateId.length <= 64 ? req.body.templateId : null;
     const t = tid && templates ? templates.get(tid) : null;
     if (t && templates.isUsable(t, req.user)) {
@@ -210,7 +212,8 @@ function registerSupportRoutes(app, { audit, catalog, templates, users, db }) {
       group: out.group?.key ?? input.group.key ?? null, groupCreated: out.group?.status === 'created', groupStatus: out.group?.status ?? null,
       subtasks: input.subtasks.map((s, i) => ({ cat: s.cat, size: s.size, minutes: s.minutes, phase: s.phase, key: out.subtasks?.[i]?.key ?? null, status: out.subtasks?.[i]?.status ?? null })),
       totalMinutes: input.totalMinutes,
-      worklogs: input.worklogs.length,
+      logHours: input.logHours,
+      worklogs: input.worklogs?.length ?? 0,
       worklogsCreated: (out.worklogs ?? []).filter((w) => w.status === 'created').length,
     });
     return out;
@@ -691,7 +694,7 @@ export function createApp({
     return { request, ...result };
   }));
 
-  registerSupportRoutes(app, { audit, catalog, templates, users, db });
+  registerSupportRoutes(app, { audit, catalog, templates, users, db, autoRunner });
   registerWorklogRoutes(app, { audit, catalog, users });
   if (autoRunner) registerAutoRoutes(app, { autoRunner, audit });
   if (holidayProvider) {
