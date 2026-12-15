@@ -11,7 +11,8 @@ const MODEL_LABEL = { analise: 'Análise', implementacao: 'Implementação', avu
 const STORE_KEY = 'apontar.schedule';
 const TAB_KEY = 'apontar.tab';
 // mode: 'tasks' (Horas por tarefa) ou 'split' (Dividir um total), escolhido no passo 1.
-const state = { epics: [], allEpics: [], hidden: [], aiEnabled: false, entries: [], ui: new Map(), busy: false, mode: 'tasks' };
+// complete: tarefas marcadas para Concluído na última prévia (vão no envio).
+const state = { epics: [], allEpics: [], hidden: [], aiEnabled: false, entries: [], ui: new Map(), busy: false, mode: 'tasks', complete: new Set() };
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -193,7 +194,7 @@ function renderExecNote() {
 }
 
 function uiFor(e) {
-  const ui = state.ui.get(e.key) ?? { split: false, total: '', pct: 30, percents: { ...DEFAULT_PERCENT }, day: isoLocal(new Date()), hours: {}, checked: {}, perDay: {} };
+  const ui = state.ui.get(e.key) ?? { split: false, total: '', pct: 30, percents: { ...DEFAULT_PERCENT }, day: isoLocal(new Date()), hours: {}, checked: {}, perDay: {}, complete: {} };
   state.ui.set(e.key, ui);
   // O modo do passo 1 vale para todos os épicos: "Dividir um total" só nos que permitem.
   ui.split = state.mode === 'split' && canSplit(e);
@@ -266,9 +267,21 @@ function renderEpics() {
       total.addEventListener('input', update);
       pct.addEventListener('input', update);
       update();
+      // Concluir ao final: por tarefa que recebe horas (Análise/Implementação ou as subtarefas).
+      const targets = byPhase ? e.tasks.filter((x) => x.subtask) : e.tasks.filter((x) => x.model === 'analise' || x.model === 'implementacao');
+      const closeBoxes = targets.map((x) => {
+        const c = el('input', { type: 'checkbox', checked: Boolean(ui.complete[x.key]) });
+        c.addEventListener('change', () => {
+          ui.complete[x.key] = c.checked;
+          // Prévia aberta: a escolha só vale numa nova prévia (Confirmar espera por ela).
+          if (!$('previewPanel').hidden && state.entries.some((y) => !y.result)) { state.needPreview = true; renderPreview(); }
+        });
+        return el('label', { class: 'inline', title: `${x.key}: depois de gravar as horas, vai para Concluído (passando por Em Execução quando o Jira exigir)` }, c, `${x.key} ${x.label ?? MODEL_LABEL[x.model]}`);
+      });
       body = el('div', {},
         el('div', { class: 'task-row' }, el('label', { class: 'inline' }, 'Dia do apontamento', day), el('label', { class: 'inline' }, 'Total', total), ...(byPhase ? pcts : [el('label', { class: 'inline' }, '% Análise', pct)]), info),
-        el('div', { class: 'muted' }, 'Até 8h no dia, somando os apontamentos de outras tarefas; a sobra vai para o próximo dia útil.'));
+        el('div', { class: 'task-row' }, el('strong', {}, 'Concluir ao final:'), ...closeBoxes),
+        el('div', { class: 'muted' }, `Até 8h no dia, somando os apontamentos de outras tarefas; a sobra vai para o próximo dia útil. Marcada, a tarefa vai para Concluído depois de gravar as horas${byPhase ? '; a agrupadora vai junto quando todas as subtarefas dela ficarem concluídas' : ''}.`));
     } else {
       body = el('div', {}, ...e.tasks.map(taskRow));
     }
@@ -310,13 +323,16 @@ function readItems() {
         if (sum !== 100) throw new Error(`${e.key}: os percentuais por fase precisam somar 100%.`);
         const subs = e.tasks.filter((x) => x.subtask);
         const r = splitByPercent(t, subs.map((x) => x.phase), ui.percents, { cap: Infinity });
-        subs.forEach((x, i) => { if (r.minutes[i]) items.push({ taskKey: x.key, minutes: r.minutes[i], startDate: ui.day }); });
+        subs.forEach((x, i) => { if (ui.complete[x.key] && !r.minutes[i]) throw new Error(`${x.key} está marcada para concluir, mas ficou sem horas na divisão.`); });
+        subs.forEach((x, i) => { if (r.minutes[i]) items.push({ taskKey: x.key, minutes: r.minutes[i], startDate: ui.day, ...(ui.complete[x.key] ? { complete: true } : {}) }); });
         continue;
       }
       const r = splitTotal(t, Math.min(Math.max(Number(ui.pct) || 0, 0), 100));
       const byModel = Object.fromEntries(e.tasks.filter((x) => x.model === 'analise' || x.model === 'implementacao').map((x) => [x.model, x.key]));
-      if (r.analise && byModel.analise) items.push({ taskKey: byModel.analise, minutes: r.analise, startDate: ui.day });
-      if (r.implementacao && byModel.implementacao) items.push({ taskKey: byModel.implementacao, minutes: r.implementacao, startDate: ui.day });
+      const close = (key) => (ui.complete[key] ? { complete: true } : {});
+      for (const [model, key] of Object.entries(byModel)) if (ui.complete[key] && !r[model]) throw new Error(`${key} está marcada para concluir, mas ficou sem horas na divisão.`);
+      if (r.analise && byModel.analise) items.push({ taskKey: byModel.analise, minutes: r.analise, startDate: ui.day, ...close(byModel.analise) });
+      if (r.implementacao && byModel.implementacao) items.push({ taskKey: byModel.implementacao, minutes: r.implementacao, startDate: ui.day, ...close(byModel.implementacao) });
     }
   }
   if (!items.length) throw Object.assign(new Error(state.mode === 'split' ? 'Informe o total de ao menos um épico.' : 'Marque ao menos uma tarefa e informe as horas.'), { empty: true });
@@ -390,7 +406,7 @@ function renderPreview(extra = {}) {
   }
   if (extra.transitions !== undefined) {
     $('transitions').textContent = extra.transitions.length
-      ? 'Mudança de status ao confirmar: ' + extra.transitions.map((t) => `${t.key}: ${t.from} → ${t.to}`).join(' · ')
+      ? 'Mudança de status ao confirmar: ' + extra.transitions.map((t) => `${t.key}${t.group ? ' (agrupadora)' : ''}: ${t.from} → ${t.to}`).join(' · ')
       : 'Nenhuma mudança de status prevista.';
   }
   $('previewRows').replaceChildren(...state.entries.map((x, i) => {
@@ -411,7 +427,8 @@ function renderPreview(extra = {}) {
       el('td', {}, remove),
       el('td', { class: 'wrap' }, result));
   }));
-  $('btnSubmit').disabled = state.busy || !state.entries.some((x) => !x.result);
+  $('btnSubmit').disabled = state.busy || state.needPreview || !state.entries.some((x) => !x.result);
+  if (state.needPreview) $('transitions').textContent = 'Você mudou “Concluir ao final”: gere a prévia de novo para confirmar.';
   $('btnAi').disabled = state.busy || !state.entries.length;
   setStep(3);
 }
@@ -430,6 +447,8 @@ async function preview() {
   try {
     const r = await api('/api/worklog/preview', body);
     state.entries = r.entries.map((x) => ({ ...x }));
+    state.complete = new Set(body.items.filter((i) => i.complete).map((i) => i.taskKey));
+    state.needPreview = false;
     state.busy = false;
     renderPreview({ unallocated: r.unallocated, transitions: r.transitions });
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -461,18 +480,21 @@ async function submit() {
   if (!pending.length) return;
   setBusy(true);
   try {
-    const r = await api('/api/worklog/submit', { entries: pending.map(({ taskKey, date, start, minutes, comment }) => ({ taskKey, date, start, minutes, comment })) });
+    const complete = [...new Set(pending.map((x) => x.taskKey))].filter((k) => state.complete.has(k));
+    const r = await api('/api/worklog/submit', { entries: pending.map(({ taskKey, date, start, minutes, comment }) => ({ taskKey, date, start, minutes, comment })), ...(complete.length ? { complete } : {}) });
     r.results.forEach((res) => { pending[res.index].result = res; });
     // As horas já gravadas saem dos campos: gerar nova prévia (para refazer o que falhou)
     // não pode apontar de novo o que já está no Jira.
     const savedTasks = new Set(r.results.filter((x) => x.status === 'created').map((x) => pending[x.index].taskKey));
+    const failedTasks = new Set(r.results.filter((x) => x.status !== 'created').map((x) => pending[x.index].taskKey));
     for (const e of state.epics) {
       const ui = state.ui.get(e.key);
       if (!ui || !e.tasks.some((t) => savedTasks.has(t.key))) continue;
       if (ui.split) ui.total = '';
+      for (const t of e.tasks) if (savedTasks.has(t.key) && !failedTasks.has(t.key)) delete ui.complete[t.key];
       for (const t of e.tasks) if (savedTasks.has(t.key)) { ui.hours[t.key] = ''; ui.checked[t.key] = false; }
     }
-    const moved = r.transitions.filter((t) => t.status === 'moved').map((t) => `${t.key}: ${t.from} → ${t.to}`);
+    const moved = r.transitions.filter((t) => t.status === 'moved').map((t) => `${t.key}: ${[t.from, ...(t.path ?? [t.to])].join(' → ')}`);
     const failed = r.transitions.filter((t) => t.status === 'error').map((t) => `${t.key}: ${t.error}`);
     $('transitions').textContent = [moved.length ? `Status alterado: ${moved.join(' · ')}` : 'Nenhum status alterado.', failed.length ? `Falha ao mudar status: ${failed.join(' · ')}` : ''].filter(Boolean).join(' ');
     const errors = r.results.filter((x) => x.status === 'error').length;

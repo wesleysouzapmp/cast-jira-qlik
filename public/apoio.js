@@ -207,7 +207,8 @@ function newWizard(epicKey) {
     mode: 'percent', percents: { ...DEFAULT_PERCENT }, manual: [], startDate: isoLocal(new Date()), startTime: '08:00', limit: dailyLimit(),
     // logHours: apontar as horas ao criar (false = só agrupadora e subtarefas). stale: a grade mudou
     // depois da prévia (Confirmar espera Atualizar prévia).
-    logHours: true, worklogs: null, preview: null, stale: false, templateId: null, busy: false, draftName: '', draftPublic: false,
+    // complete[i]: concluir a subtarefa i depois de gravar as horas dela.
+    logHours: true, complete: [], worklogs: null, preview: null, stale: false, templateId: null, busy: false, draftName: '', draftPublic: false,
   };
 }
 
@@ -580,6 +581,13 @@ function stepWorklogs() {
   }
   showHours();
   parts.push(hoursInfo, el('p', { class: 'help' }, `A soma tem que fechar ${fmtHours(total)}, com no máximo 7h30 por subtarefa.`));
+  const closeBoxes = wz.subs.map((s, i) => {
+    const c = el('input', { type: 'checkbox', checked: Boolean(wz.complete[i]) });
+    c.addEventListener('change', () => { wz.complete[i] = c.checked; });
+    return el('label', { class: 'inline', title: 'Depois de gravar as horas, a subtarefa vai para Concluído (passando por Em Execução quando o Jira exigir)' }, c, `Subtarefa ${i + 1}`);
+  });
+  parts.push(el('div', { class: 'tk-tools' }, el('strong', {}, 'Concluir ao final:'), ...closeBoxes),
+    el('p', { class: 'help' }, 'Marcada, a subtarefa vai para Concluído depois de gravar as horas dela. A agrupadora vai junto quando todas as subtarefas dela ficarem concluídas.'));
   const date = textInput(wz.startDate, { type: 'date', 'aria-label': 'Data inicial' }, (v) => { wz.startDate = v; invalidate(); });
   const start = textInput(wz.startTime, { type: 'time', step: 900, 'aria-label': 'Hora de início' }, (v) => { wz.startTime = v; invalidate(); });
   build = el('button', { type: 'button', disabled: wz.busy }, wz.worklogs ? 'Montar datas de novo' : 'Montar datas');
@@ -649,7 +657,7 @@ function requestBody({ withGrid = true } = {}) {
     group: wz.status.status === 'existing' ? { key: wz.status.key } : { summary: wz.groupSummary.trim() },
     activities: wz.activities.map((a) => ({ action: a.action, text: a.text.trim() })),
     totalMinutes: totalMin(),
-    subtasks: wz.subs.map((s, i) => ({ activities: s.activities, cat: s.cat, size: s.size, summary: s.summary.trim(), description: s.description.trim(), minutes: mins[i] })),
+    subtasks: wz.subs.map((s, i) => ({ activities: s.activities, cat: s.cat, size: s.size, summary: s.summary.trim(), description: s.description.trim(), minutes: mins[i], ...(wz.logHours && wz.complete[i] ? { complete: true } : {}) })),
     ...(split ? { mode: 'percent', percents: { ...DEFAULT_PERCENT } } : {
       mode: wz.mode,
       ...(wz.mode === 'percent' ? { percents: Object.fromEntries(PHASES.map((p) => [p.id, Number(wz.percents[p.id]) || 0])) } : {}),
@@ -706,7 +714,10 @@ function stepPreview() {
     : el('li', {}, `Criar a agrupadora “${p.group.summary.replaceAll('{EPICO}', () => p.epic.label)}” (Apoio › CAT-87), pai ${p.epic.key}.`);
   const head = [el('p', { class: 'muted' }, `Nada é gravado antes de confirmar. Ordem: agrupadora → subtarefas, uma por vez${p.logHours ? ' → apontamentos' : ''}.`),
     el('ol', { class: 'dp-new-steps' }, g,
-      ...p.subtasks.map((s, i) => el('li', {}, `Subtarefa ${i + 1}: “${s.summary}” — ${s.cat}, tamanho ${s.size}, ${PHASE_LABEL[s.phase]}${p.logHours ? `, ${fmtHours(s.minutes)}` : ''}.`)))];
+      ...p.subtasks.map((s, i) => el('li', {}, `Subtarefa ${i + 1}: “${s.summary}” — ${s.cat}, tamanho ${s.size}, ${PHASE_LABEL[s.phase]}${p.logHours ? `, ${fmtHours(s.minutes)}` : ''}${s.complete ? '; depois das horas, vai para Concluído' : ''}.`)),
+      ...(p.subtasks.length && p.subtasks.every((s) => s.complete)
+        ? [el('li', {}, p.group.status === 'existing' ? 'A agrupadora vai para Concluído se as outras subtarefas dela também estiverem concluídas.' : 'Com todas as subtarefas concluídas, a agrupadora vai para Concluído.')]
+        : []))];
   if (!p.logHours) return [...head, el('p', { class: 'help' }, 'Sem apontamentos: as horas ficam para depois.')];
   const list = (items) => items.map((x) => `${x.label} ${x.start} ${fmtHours(x.minutes)}`).join(' · ');
   const cell = (min, items) => el('td', {}, min ? fmtHours(min) : '—', items.length ? el('div', { class: 'muted' }, list(items)) : '');
@@ -797,6 +808,7 @@ async function retryFailed() {
       const out = await api('/api/support/group', req);
       r.subtasks[i] = { ...out.subtasks[0], index: i };
       out.worklogs.forEach((w, j) => { r.worklogs[mine[j].k] = { ...w, index: mine[j].k, sub: i }; });
+      r.transitions = [...(r.transitions ?? []), ...(out.transitions ?? [])];
     } catch (e) {
       r.subtasks[i] = { index: i, status: 'error', error: e.message };
     }
@@ -828,11 +840,17 @@ function resultView() {
     extra.push(el('div', { class: 'tk-tools' }, retry, el('span', { class: 'muted' }, 'O que já foi criado não é criado de novo; o resto do assistente fica como está.')));
   }
   if (r.worklogs.some((w) => w.status === 'error') && !failed) extra.push(el('p', { class: 'help' }, 'Os apontamentos com erro podem ser lançados nas subtarefas pela tela Apontar horas.'));
+  // Mudanças de status (Em Execução / Concluído), com o caminho feito no Jira.
+  const moves = (r.transitions ?? []).filter((t) => t.status === 'moved' || t.status === 'error');
+  const status = moves.length ? [el('strong', {}, 'Status'), el('ul', { class: 'dp-new-steps' }, ...moves.map((t) => el('li', {},
+    `${t.key}: ${[t.from, ...(t.path ?? (t.status === 'moved' ? [t.to] : []))].filter(Boolean).join(' → ')}`,
+    t.status === 'error' ? el('span', { class: 'bad' }, ` — não foi para ${t.to ?? 'o status pedido'}: ${t.error}`) : '')))] : [];
   return [el('strong', {}, 'Resultado'),
     el('ul', { class: 'dp-new-steps' }, line('Agrupadora', r.group), ...r.subtasks.map((s, i) => line(`Subtarefa ${i + 1}`, s))),
     ...(r.worklogs.length
       ? [el('strong', {}, 'Apontamentos'), el('ul', { class: 'dp-new-steps' }, ...r.worklogs.map(wl))]
       : [el('p', { class: 'muted' }, 'Sem apontamentos: as horas podem ser lançadas depois em Apontar horas.')]),
+    ...status,
     ...extra];
 }
 

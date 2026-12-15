@@ -400,3 +400,79 @@ test('I1: nova tentativa depois de falha usa a agrupadora criada (memória do pr
   assert.deepEqual(retry.worklogs.map((s) => s.status), ['created']);
   assert.equal(issuePosts(q.jira).filter((c) => c.body.fields.customfield_10104.child.id === '13087').length, 1);
 });
+
+// ---------- concluir ao apontar ----------
+const WF = {
+  Aberto: ['Aguardando Execução', 'Concluído'],
+  'Aguardando Execução': ['Em Execução'],
+  'Em Execução': ['Concluído'],
+};
+
+test('concluir no assistente: subtarefas marcadas vão para Concluído e a agrupadora vai junto', async () => {
+  const q = quickSetup({ workflow: WF });
+  const subs = body().subtasks.map((s) => ({ ...s, complete: true }));
+  const out = await createGroupFlow(q.ctx, parse({ subtasks: subs, worklogs: wls() }, { requireWorklogs: true }));
+  assert.deepEqual(out.worklogs.map((w) => w.status), ['created', 'created']);
+  assert.equal(q.jira.issues.get('QSENSE-901').fields.status.name, 'Concluído');
+  assert.equal(q.jira.issues.get('QSENSE-902').fields.status.name, 'Concluído');
+  assert.equal(q.jira.issues.get('QSENSE-900').fields.status.name, 'Concluído');
+  assert.deepEqual(out.transitions.filter((t) => t.status === 'moved').map((t) => [t.key, t.to]), [['QSENSE-901', 'Concluído'], ['QSENSE-902', 'Concluído'], ['QSENSE-900', 'Concluído']]);
+  assert.equal(q.jira.issues.get('BI-1').fields.status.name, 'Aberto'); // épico: só a transição direta para Em Execução (não há)
+});
+
+test('concluir no assistente: só uma subtarefa marcada → a agrupadora não é concluída', async () => {
+  const q = quickSetup({ workflow: WF });
+  const subs = body().subtasks.map((s, i) => ({ ...s, complete: i === 0 }));
+  const out = await createGroupFlow(q.ctx, parse({ subtasks: subs, worklogs: wls() }, { requireWorklogs: true }));
+  assert.equal(q.jira.issues.get('QSENSE-901').fields.status.name, 'Concluído');
+  assert.equal(q.jira.issues.get('QSENSE-902').fields.status.name, 'Em Execução');
+  assert.equal(q.jira.issues.get('QSENSE-900').fields.status.name, 'Aberto');
+  assert.ok(!out.transitions.some((t) => t.key === 'QSENSE-900'));
+});
+
+test('concluir: sem apontar (logHours false) não conclui nada; complete inválido = erro', () => {
+  const subs = body().subtasks.map((s) => ({ ...s, complete: true }));
+  assert.ok(parse({ subtasks: subs, logHours: false }).subtasks.every((s) => s.complete === false));
+  assert.throws(() => parse({ subtasks: body().subtasks.map((s) => ({ ...s, complete: 'sim' })) }), /complete/);
+});
+
+test('concluir em Apontar: agrupadora existente só fecha quando todas as subtarefas (inclusive de colegas) estão concluídas', async () => {
+  const q = quickSetup({ workflow: WF });
+  q.jira.issues.set('QSENSE-50', groupIssue('QSENSE-50', 'BI-1'));
+  q.jira.issues.set('QSENSE-60', subIssue('QSENSE-60', 'QSENSE-50'));
+  q.jira.issues.set('QSENSE-61', subIssue('QSENSE-61', 'QSENSE-50', 'CAT-200', 'acc-colega'));
+  const p = await q.worklogService.preview({ items: [{ taskKey: 'QSENSE-60', minutes: 60, complete: true }], from: '2026-11-30', to: '2026-11-30', schedule: { punches: ['08:00', '12:00', '13:00', '17:00'], dailyLimit: 480 } });
+  assert.ok(!p.transitions.some((t) => t.key === 'QSENSE-50'));
+  await q.worklogService.submit({ entries: [{ taskKey: 'QSENSE-60', date: '2026-11-30', start: '08:00', minutes: 60, comment: '' }], complete: ['QSENSE-60'] });
+  assert.equal(q.jira.issues.get('QSENSE-60').fields.status.name, 'Concluído');
+  assert.equal(q.jira.issues.get('QSENSE-50').fields.status.name, 'Aberto');
+  // a do colega conclui: agora a próxima prévia e o envio fecham a agrupadora
+  q.jira.issues.get('QSENSE-61').fields.status = { name: 'Concluído' };
+  q.jira.issues.get('QSENSE-60').fields.status = { name: 'Aberto' };
+  const p2 = await q.worklogService.preview({ items: [{ taskKey: 'QSENSE-60', minutes: 60, complete: true }], from: '2026-12-01', to: '2026-12-01', schedule: { punches: ['08:00', '12:00', '13:00', '17:00'], dailyLimit: 480 } });
+  assert.deepEqual(p2.transitions.find((t) => t.key === 'QSENSE-50'), { key: 'QSENSE-50', from: 'Aberto', to: 'Concluído', group: true });
+  await q.worklogService.submit({ entries: [{ taskKey: 'QSENSE-60', date: '2026-12-01', start: '08:00', minutes: 60, comment: '' }], complete: ['QSENSE-60'] });
+  assert.equal(q.jira.issues.get('QSENSE-50').fields.status.name, 'Concluído');
+});
+
+test('concluir no assistente: subtarefa que falhou ao criar segura a agrupadora (nova tentativa vem depois)', async () => {
+  const q = quickSetup({ workflow: WF, failCreate: (b) => (/Desenvolver/.test(b.fields.summary ?? '') ? 'recusado (simulado)' : null) });
+  const subs = body().subtasks.map((s) => ({ ...s, complete: true }));
+  const out = await createGroupFlow(q.ctx, parse({ subtasks: subs, worklogs: wls() }, { requireWorklogs: true }));
+  assert.deepEqual(out.subtasks.map((s) => s.status), ['created', 'error']);
+  assert.equal(q.jira.issues.get('QSENSE-901').fields.status.name, 'Concluído');
+  assert.equal(q.jira.issues.get('QSENSE-900').fields.status.name, 'Aberto');
+});
+
+test('concluir: agrupadora ilegível não derruba a prévia e aparece com a chave no envio', async () => {
+  const q = quickSetup({ workflow: WF, intercept: (req, next) => (req.method === 'GET' && req.path === '/rest/api/3/issue/QSENSE-50' ? { status: 403, ok: false, data: { errorMessages: ['Sem permissão (simulado)'] } } : next(req)) });
+  q.jira.issues.set('QSENSE-50', groupIssue('QSENSE-50', 'BI-1'));
+  q.jira.issues.set('QSENSE-60', subIssue('QSENSE-60', 'QSENSE-50'));
+  const sched = { punches: ['08:00', '12:00', '13:00', '17:00'], dailyLimit: 480 };
+  const p = await q.worklogService.preview({ items: [{ taskKey: 'QSENSE-60', minutes: 60, complete: true }], from: '2026-11-30', to: '2026-11-30', schedule: sched });
+  assert.ok(!p.transitions.some((t) => t.key === 'QSENSE-50'));
+  const r = await q.worklogService.submit({ entries: [{ taskKey: 'QSENSE-60', date: '2026-11-30', start: '08:00', minutes: 60, comment: '' }], complete: ['QSENSE-60'] });
+  const g = r.transitions.find((t) => t.key === 'QSENSE-50');
+  assert.equal(g.status, 'error');
+  assert.match(g.error, /QSENSE-50/);
+});

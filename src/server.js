@@ -346,6 +346,7 @@ function parsePreview(body = {}) {
     if (typeof i?.taskKey !== 'string' || !KEY_RE.test(i.taskKey)) throw new BadRequest('Chave de tarefa inválida.');
     if (!isInt(i.minutes) || i.minutes < 15 || i.minutes % 15 || i.minutes > 200 * 60) throw new BadRequest(`Horas inválidas para ${i.taskKey} (blocos de 15 min).`);
     if (i.perDay !== undefined && typeof i.perDay !== 'boolean') throw new BadRequest(`Modo inválido para ${i.taskKey}.`);
+    if (i.complete !== undefined && typeof i.complete !== 'boolean') throw new BadRequest(`Concluir inválido para ${i.taskKey}.`);
     if (i.perDay && i.minutes > 480) throw new BadRequest(`Horas por dia de ${i.taskKey}: no máximo 8h.`);
     if (i.startDate !== undefined) {
       checkDate(i.startDate, `Dia do apontamento de ${i.taskKey}`);
@@ -353,7 +354,7 @@ function parsePreview(body = {}) {
     }
   }
   return {
-    items: items.map((i) => ({ taskKey: i.taskKey, minutes: i.minutes, ...(i.perDay ? { perDay: true } : {}), ...(i.startDate ? { startDate: i.startDate } : {}) })),
+    items: items.map((i) => ({ taskKey: i.taskKey, minutes: i.minutes, ...(i.perDay ? { perDay: true } : {}), ...(i.startDate ? { startDate: i.startDate } : {}), ...(i.complete ? { complete: true } : {}) })),
     from, to, schedule: parseSchedule(body.schedule),
   };
 }
@@ -368,6 +369,17 @@ function parseSlot(e, where) {
   const comment = e.comment ?? '';
   if (typeof comment !== 'string' || comment.length > 1000) throw new BadRequest(`${where}: comentário com até 1000 caracteres.`);
   return { date, start, minutes: e.minutes, comment };
+}
+
+// Tarefas a concluir depois de gravar: chaves que estão entre os lançamentos enviados.
+function parseComplete(complete, entries) {
+  if (complete === undefined || complete === null) return [];
+  if (!Array.isArray(complete) || complete.some((k) => typeof k !== 'string' || !KEY_RE.test(k))) throw new BadRequest('Lista de tarefas a concluir inválida.');
+  const keys = new Set(entries.map((e) => e.taskKey));
+  const out = [...new Set(complete)];
+  const extra = out.filter((k) => !keys.has(k));
+  if (extra.length) throw new BadRequest(`Só dá para concluir tarefa com lançamento neste envio: ${extra.join(', ')}.`);
+  return out;
 }
 
 function parseEntries(entries) {
@@ -535,8 +547,9 @@ function registerWorklogRoutes(app, { audit, catalog, users }) {
   }));
   app.post('/api/worklog/submit', handle(async (req, ctx) => {
     const entries = parseEntries(req.body?.entries);
-    const out = await ctx.worklogService.submit({ entries });
-    auditWeb(audit, req, 'worklog.submit', { entries: entries.length, keys: uniqueKeys(entries, 'taskKey') });
+    const complete = parseComplete(req.body?.complete, entries);
+    const out = await ctx.worklogService.submit({ entries, complete });
+    auditWeb(audit, req, 'worklog.submit', { entries: entries.length, keys: uniqueKeys(entries, 'taskKey'), ...(complete.length ? { complete } : {}) });
     return out;
   }));
   app.post('/api/worklog/batch', handle(async (req, ctx) => {

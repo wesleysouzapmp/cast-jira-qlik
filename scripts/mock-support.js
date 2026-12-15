@@ -170,6 +170,7 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
 
   return {
     async call({ method = 'GET', path, query = {}, body }) {
+      let m0;
       const done = (i) => /^conclu/i.test(i.fields.status?.name ?? '');
       if (path === '/rest/api/3/myself') return ok({ accountId: me, displayName });
       // Busca de usuário pelo e-mail (accountId de quem não cadastrou token no app).
@@ -249,6 +250,12 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
         const values = query.expand === 'issueTypes' ? PROJECTS.slice(startAt, startAt + maxResults) : PROJECTS.slice(startAt, startAt + maxResults).map(({ issueTypes, ...p }) => p);
         return ok({ startAt, maxResults, total: PROJECTS.length, isLast: startAt + maxResults >= PROJECTS.length, values });
       }
+      if ((m0 = path.match(/^\/rest\/api\/3\/issue\/([A-Z]+-\d+)$/)) && method === 'GET') {
+        const issue = issues.get(m0[1]);
+        if (!issue) return { status: 404, ok: false, data: { errorMessages: ['Issue não encontrada (simulado)'] } };
+        const subtasks = [...issues.values()].filter((i) => i.fields.parent?.key === issue.key).map((i) => ({ key: i.key, fields: { status: i.fields.status } }));
+        return ok({ key: issue.key, fields: { ...issue.fields, subtasks } });
+      }
       if (path === '/rest/api/3/issue/bulkfetch') return ok({ issues: body.issueIdsOrKeys.map((k) => issues.get(k)).filter(Boolean), issueErrors: [] });
       if (path === '/rest/api/3/issue' && method === 'POST') {
         await sleep(400);
@@ -317,9 +324,20 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
       if ((m = path.match(/^\/rest\/api\/3\/issue\/([^/]+)\/transitions$/))) {
         const issue = issues.get(m[1]);
         if (!issue) return { status: 404, ok: false, data: { errorMessages: ['Issue não encontrada (simulado)'] } };
-        const transitions = [{ id: issue.fields.project ? '341' : '181', name: 'Em Execução', to: { name: 'Em Execução' } }];
+        // Épico: só Em Execução. Tarefa/subtarefa, como no TJMG: subtarefa vai direto de Aberto a
+        // Concluído; tarefa de apoio passa por Aguardando Execução e Em Execução.
+        const isEpic = issue.fields.issuetype?.hierarchyLevel === 1;
+        const isSub = issue.fields.issuetype?.hierarchyLevel === -1;
+        const flow = isEpic ? ['Em Execução'] : ({
+          Aberto: isSub ? ['Aguardando Execução', 'Concluído'] : ['Aguardando Execução'],
+          'Aguardando Execução': ['Em Execução'],
+          'Em Execução': ['Aguardando Execução', 'Concluído', 'Cancelado'],
+        }[issue.fields.status?.name] ?? []);
+        const transitions = flow.map((name, n) => ({ id: String(500 + n), name, to: { name } }));
         if (method === 'GET') return ok({ transitions });
-        issue.fields.status = { name: 'Em Execução' };
+        const t = transitions.find((x) => x.id === body.transition?.id);
+        if (!t) return { status: 400, ok: false, data: { errorMessages: ['Transição inválida (simulado)'] } };
+        issue.fields.status = { name: t.to.name };
         return { status: 204, ok: true, data: '' };
       }
       return { status: 404, ok: false, data: { errorMessages: [`Rota não simulada: ${method} ${path}`] } };

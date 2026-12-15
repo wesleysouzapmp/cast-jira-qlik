@@ -71,7 +71,9 @@ export function parseGroupInput(body, catalog, { requireWorklogs = false } = {})
   const subtasks = subs.map((s, i) => {
     const t = validateTask(s, catalog, `Subtarefa ${i + 1}`);
     if (t.cat === GROUP_CAT) throw new RangeError(`Subtarefa ${i + 1}: ${GROUP_CAT} é o item da agrupadora; escolha outro CAT.`);
-    return { ...t, activities: blocks[i], phase: majorityPhase(blocks[i].map((k) => activities[k].phase)), minutes: s.minutes };
+    // complete: concluir a subtarefa depois de gravar os apontamentos dela (só quando aponta).
+    if (s.complete !== undefined && typeof s.complete !== 'boolean') throw new RangeError(`Subtarefa ${i + 1}: complete deve ser true ou false.`);
+    return { ...t, activities: blocks[i], phase: majorityPhase(blocks[i].map((k) => activities[k].phase)), minutes: s.minutes, complete: s.complete === true };
   });
   const hp = hoursProblems(subtasks.map((s) => s.minutes), total);
   if (hp.length) throw new RangeError(hp[0]);
@@ -90,6 +92,7 @@ export function parseGroupInput(body, catalog, { requireWorklogs = false } = {})
   // logHours false: só cria a agrupadora e as subtarefas, sem apontar (a grade é ignorada).
   if (body.logHours !== undefined && typeof body.logHours !== 'boolean') throw new RangeError('logHours deve ser true ou false.');
   const logHours = body.logHours !== false;
+  if (!logHours) for (const t of subtasks) t.complete = false;
   let worklogs = null;
   if (logHours && body.worklogs !== undefined && body.worklogs !== null) {
     if (!Array.isArray(body.worklogs) || !body.worklogs.length || body.worklogs.length > MAX_WORKLOGS) throw new RangeError(`Envie de 1 a ${MAX_WORKLOGS} apontamentos.`);
@@ -227,7 +230,7 @@ const localToday = () => new Date(Date.now() - 3 * 3600e3).toISOString().slice(0
 const view = (input, st, worklogs, unallocated, report) => ({
   epic: st.epic,
   group: input.group.key ? { status: 'existing', key: st.group.key, url: st.group.url, summary: st.group.summary } : { status: 'new', summary: input.group.summary },
-  subtasks: input.subtasks.map(({ cat, size, summary, description, phase, minutes, activities }) => ({ cat, size, summary, description, phase, minutes, activities })),
+  subtasks: input.subtasks.map(({ cat, size, summary, description, phase, minutes, activities, complete }) => ({ cat, size, summary, description, phase, minutes, activities, complete })),
   logHours: input.logHours,
   worklogs,
   unallocated,
@@ -254,6 +257,7 @@ async function createNow(ctx, input) {
   const skipAll = () => ({
     subtasks: input.subtasks.map((_, index) => ({ index, status: 'skipped' })),
     worklogs: worklogs.map((w, index) => ({ index, sub: w.sub, status: 'skipped' })),
+    transitions: [],
   });
 
   let group;
@@ -279,10 +283,17 @@ async function createNow(ctx, input) {
   }
 
   const out = worklogs.map((w, index) => ({ index, sub: w.sub, status: 'skipped' }));
+  let transitions = [];
   const todo = worklogs.map((w, index) => ({ w, index })).filter(({ w }) => subtasks[w.sub].status === 'created');
   if (todo.length) {
     try {
-      const res = await worklogService.submit({ entries: todo.map(({ w }) => ({ taskKey: subtasks[w.sub].key, date: w.date, start: w.start, minutes: w.minutes, comment: w.comment })) });
+      // Subtarefas marcadas vão para Concluído (a agrupadora vai junto quando todas ficam concluídas).
+      const complete = input.subtasks.map((t, i) => (t.complete && subtasks[i].status === 'created' ? subtasks[i].key : null)).filter(Boolean);
+      // A agrupadora só fecha se todas as subtarefas pedidas foram criadas e marcadas para concluir
+      // (subtarefa que falhou ainda vai ser criada na nova tentativa).
+      const closeGroups = subtasks.every((x) => x.status === 'created') && input.subtasks.every((t) => t.complete);
+      const res = await worklogService.submit({ entries: todo.map(({ w }) => ({ taskKey: subtasks[w.sub].key, date: w.date, start: w.start, minutes: w.minutes, comment: w.comment })), complete, closeGroups });
+      transitions = res.transitions ?? [];
       todo.forEach(({ index }, k) => {
         const r = res.results?.[k];
         out[index] = r?.status === 'created' ? { index, sub: worklogs[index].sub, status: 'created' } : { index, sub: worklogs[index].sub, status: 'error', error: r?.error ?? 'Apontamento não gravado.' };
@@ -291,5 +302,5 @@ async function createNow(ctx, input) {
       for (const { index } of todo) out[index] = { index, sub: worklogs[index].sub, status: 'error', error: err.message };
     }
   }
-  return { group, subtasks, worklogs: out };
+  return { group, subtasks, worklogs: out, transitions };
 }

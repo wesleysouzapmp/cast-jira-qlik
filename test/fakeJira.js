@@ -5,7 +5,7 @@ export const QSENSE_TYPES = [{ id: '10002', name: 'Tarefa', subtask: false, hier
 
 // projects/projectPageSize: espaços de GET /project/search (paginado). meta: campos do createmeta da
 // tarefa de apoio. failCreate(body): texto de erro para recusar um POST /issue (ou nada para criar).
-export function createFakeJira({ issues = [], worklogs = {}, transitionsTo = { 'Em Execução': true }, failWorklogFor = [], failDeleteFor = [], delayMs = 0, indexLag = false, searchTz = 'local', unauthorized = false, projects = [], projectPageSize = 50, meta = [], metaByType = {}, qsenseTypes = QSENSE_TYPES, failCreate = null, nextIssue = 900 } = {}) {
+export function createFakeJira({ issues = [], worklogs = {}, transitionsTo = { 'Em Execução': true }, failWorklogFor = [], failDeleteFor = [], delayMs = 0, indexLag = false, searchTz = 'local', unauthorized = false, projects = [], projectPageSize = 50, meta = [], metaByType = {}, qsenseTypes = QSENSE_TYPES, failCreate = null, nextIssue = 900, workflow = null, failTransitionTo = [] } = {}) {
   const byKey = new Map(issues.map((i) => [i.key, structuredClone(i)]));
   const wl = structuredClone(worklogs); // key → [{ id, author:{accountId}, started, timeSpentSeconds }]
   const calls = [];
@@ -18,6 +18,7 @@ export function createFakeJira({ issues = [], worklogs = {}, transitionsTo = { '
       calls.push(req);
       await sleep();
       const { method = 'GET', path, query = {}, body } = req;
+      let m0;
       if (unauthorized) return { status: 401, ok: false, data: { message: 'Unauthorized (simulado)' } };
       if (path === '/rest/api/3/myself') return ok({ accountId: ME });
       if (path === '/rest/api/3/search/jql') {
@@ -73,6 +74,12 @@ export function createFakeJira({ issues = [], worklogs = {}, transitionsTo = { '
         } });
         return ok({ id: String(5000 + nextIssue), key }, 201);
       }
+      if ((m0 = path.match(/^\/rest\/api\/3\/issue\/([A-Z]+-\d+)$/)) && method === 'GET') {
+        const issue = byKey.get(m0[1]);
+        if (!issue) return { status: 404, ok: false, data: { errorMessages: ['Issue não encontrada'] } };
+        const subtasks = [...byKey.values()].filter((i) => i.fields.parent?.key === issue.key).map((i) => ({ key: i.key, fields: { status: i.fields.status } }));
+        return ok({ key: issue.key, fields: { ...issue.fields, subtasks } });
+      }
       if (path === '/rest/api/3/issue/bulkfetch') return ok({ issues: body.issueIdsOrKeys.map((k) => byKey.get(k)).filter(Boolean) });
       let m;
       if ((m = path.match(/^\/rest\/api\/3\/issue\/([^/]+)\/worklog\/(\d+)$/))) {
@@ -106,9 +113,12 @@ export function createFakeJira({ issues = [], worklogs = {}, transitionsTo = { '
       }
       if ((m = path.match(/^\/rest\/api\/3\/issue\/([^/]+)\/transitions$/))) {
         const issue = byKey.get(m[1]);
-        const available = Object.entries(transitionsTo).filter(([, on]) => on).map(([name], i) => ({ id: String(300 + i), name, to: { name } }));
+        // workflow: { status atual: [status de destino] } (sem ele, transitionsTo vale para qualquer status).
+        const names = workflow ? (workflow[issue.fields.status?.name] ?? []) : Object.entries(transitionsTo).filter(([, on]) => on).map(([name]) => name);
+        const available = names.map((name, i) => ({ id: String(300 + i), name, to: { name } }));
         if (method === 'GET') return ok({ transitions: available });
         const t = available.find((x) => x.id === body.transition.id);
+        if (failTransitionTo.includes(t.to.name)) return { status: 400, ok: false, data: { errorMessages: ['Transição recusada (simulado)'] } };
         issue.fields.status = { name: t.to.name };
         return { status: 204, ok: true, data: '' };
       }

@@ -15,6 +15,10 @@ export class ConflictError extends Error {}
 export class ScopeError extends Error {}
 
 const TARGET = 'Em Execução';
+const DONE = 'Concluído';
+// Caminho de status da tarefa de apoio e da subtarefa até Concluído. O app vai sempre ao passo
+// mais adiantado que o Jira oferecer (ex.: Aberto → Concluído direto quando existe).
+const LADDER = ['Aguardando Execução', TARGET, DONE];
 const TASK_FROM = new Set(['Aberto']);
 const EPIC_FROM = new Set(['Aberto', 'Priorizado', 'Em Análise', 'Aguardando Execução']);
 const OFFSET_MS = 3 * 3600 * 1000; // -03:00
@@ -225,18 +229,45 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
     });
   }
 
-  function plannedTransitions(scope, taskKeys) {
+  // Status já concluído (Concluído, Cancelado...): pela categoria quando o Jira manda, senão pelo nome.
+  const isDone = (status) => (status?.statusCategory?.key ? status.statusCategory.key === 'done' : /^(conclu|cancel|done)/i.test(status?.name ?? ''));
+
+  // Agrupadoras que ficam concluídas: todas as subtarefas dela (inclusive as de colegas) já
+  // concluídas ou na lista `completing`. Lido na hora no Jira (campo subtasks, sem índice de busca).
+  // Falha ao ler uma agrupadora vem como { key, error } (não derruba a prévia nem o envio).
+  async function groupsToClose(scope, completing) {
+    const out = [];
+    const groups = [...new Set(completing.map((k) => scope.tasks.get(k)?.groupKey).filter(Boolean))];
+    for (const g of groups) {
+      try {
+        const data = await call({ method: 'GET', path: `/rest/api/3/issue/${g}`, query: { fields: 'status,subtasks' } }, `Leitura da agrupadora ${g}`);
+        if (isDone(data.fields?.status)) continue;
+        const subs = data.fields?.subtasks ?? [];
+        if (subs.length && subs.every((x) => completing.includes(x.key) || isDone(x.fields?.status))) out.push({ key: g, from: data.fields?.status?.name ?? '' });
+      } catch (err) {
+        out.push({ key: g, error: err.message });
+      }
+    }
+    return out;
+  }
+
+  // complete: tarefas que vão para Concluído (as demais seguem a regra de Em Execução).
+  async function plannedTransitions(scope, taskKeys, complete = []) {
     const out = [];
     const seenEpics = new Set();
+    const completing = taskKeys.filter((k) => complete.includes(k) && !scope.tasks.get(k)?.loose);
     for (const key of taskKeys) {
       const t = scope.tasks.get(key);
       if (t.loose) continue; // avulsas: o app não mexe no status
-      if (TASK_FROM.has(t.status)) out.push({ key, from: t.status, to: TARGET });
+      if (completing.includes(key)) { if (!isDone({ name: t.status })) out.push({ key, from: t.status, to: DONE }); }
+      else if (TASK_FROM.has(t.status)) out.push({ key, from: t.status, to: TARGET });
       if (!seenEpics.has(t.epic.key)) {
         seenEpics.add(t.epic.key);
         if (EPIC_FROM.has(t.epic.status)) out.push({ key: t.epic.key, from: t.epic.status, to: TARGET });
       }
     }
+    // Agrupadora que não deu para ler fica fora da prévia (o envio tenta de novo e informa).
+    for (const g of await groupsToClose(scope, completing)) if (!g.error) out.push({ ...g, to: DONE, group: true });
     return out;
   }
 
@@ -267,7 +298,8 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
       used.set(e.taskKey, n + 1);
       return { ...e, timeSpent: formatDuration(e.minutes), comment: comments.get(e.taskKey)[n] };
     });
-    return { entries: withComments, unallocated, transitions: plannedTransitions(scope, [...byTask.keys()]) };
+    const complete = items.filter((i) => i.complete).map((i) => i.taskKey);
+    return { entries: withComments, unallocated, transitions: await plannedTransitions(scope, [...byTask.keys()], complete) };
   }
 
   async function aiComments(entries) {
@@ -280,19 +312,44 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
     return { comments: await ai.generate(entries.map((e) => ({ ...e, model: scope.tasks.get(e.taskKey).model })), ctx) };
   }
 
-  async function transition(key) {
-    const data = await call({ method: 'GET', path: `/rest/api/3/issue/${key}/transitions` }, `Transições de ${key}`);
-    const t = (data.transitions ?? []).find((x) => x.to?.name === TARGET);
-    if (!t) throw new Error(`transição para "${TARGET}" não disponível no workflow`);
-    const res = await client.call({ method: 'POST', path: `/rest/api/3/issue/${key}/transitions`, body: { transition: { id: t.id } } });
-    if (!res.ok) throw new Error(`HTTP ${res.status} ${jiraMessage(res.data)}`.trim());
+  // Leva a issue até `target` (um status de LADDER), um passo por vez: a cada passo lê as transições
+  // e escolhe a que mais avança sem passar do alvo. O ponto de partida é o status lido na hora (o da
+  // busca pode estar atrasado): já no alvo ou concluída, nada muda; fora de Aberto e do caminho
+  // (Em Homologação, Pausado...), só a transição direta. direct: só a transição direta (épico).
+  // Devolve { from, path } com os status por onde passou; erro diz onde parou (os passos ficam no Jira).
+  async function moveTo(key, target, { direct = false } = {}) {
+    const live = (await call({ method: 'GET', path: `/rest/api/3/issue/${key}`, query: { fields: 'status' } }, `Status de ${key}`)).fields?.status;
+    const from = live?.name ?? '';
+    if (from === target || isDone(live)) return { from, path: [] };
+    const goal = LADDER.indexOf(target);
+    let at = LADDER.indexOf(from);
+    if (at < 0 && from !== 'Aberto') direct = true;
+    const path = [];
+    for (let step = 0; step < LADDER.length; step++) {
+      const data = await call({ method: 'GET', path: `/rest/api/3/issue/${key}/transitions` }, `Transições de ${key}`);
+      const options = (data.transitions ?? [])
+        .map((x) => ({ id: x.id, to: x.to?.name, rank: LADDER.indexOf(x.to?.name) }))
+        .filter((x) => x.rank > at && x.rank <= goal && (!direct || x.rank === goal))
+        .sort((a, b) => b.rank - a.rank);
+      if (!options.length) {
+        const where = path.length ? `parou em "${path.at(-1)}": ` : '';
+        throw Object.assign(new Error(`${where}transição para "${target}" não disponível no workflow`), { path, from });
+      }
+      const res = await client.call({ method: 'POST', path: `/rest/api/3/issue/${key}/transitions`, body: { transition: { id: options[0].id } } });
+      if (!res.ok) throw Object.assign(new Error(`${path.length ? `parou em "${path.at(-1)}": ` : ''}HTTP ${res.status} ${jiraMessage(res.data)}`.trim()), { path, from });
+      path.push(options[0].to);
+      at = options[0].rank;
+      if (at === goal) return { from, path };
+    }
+    throw Object.assign(new Error(`transição para "${target}" não concluída`), { path, from });
   }
 
   function overlaps(a, b) {
     return a.date === b.date && a.startMin < b.endMin && b.startMin < a.endMin;
   }
 
-  async function submitNow({ entries }) {
+  // closeGroups false: não conclui agrupadora (o assistente pede isso quando faltou criar subtarefa).
+  async function submitNow({ entries, complete = [], closeGroups = true }) {
     const scope = await scopeFor(entries.map((e) => e.taskKey));
     const spans = entries.map((e) => ({ date: e.date, startMin: hhmmToMin(e.start), endMin: hhmmToMin(e.start) + e.minutes }));
     for (let i = 0; i < spans.length; i++) {
@@ -308,6 +365,7 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
 
     const results = [];
     const succeeded = [];
+    const failed = new Set();
     for (const [index, e] of entries.entries()) {
       const body = { timeSpent: formatDuration(e.minutes), started: toJiraStarted(e.date, e.start) };
       if (e.comment?.trim()) body.comment = toAdf(e.comment.trim());
@@ -317,35 +375,58 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
         results.push({ index, status: 'created', worklogId: res.data?.id });
         if (!succeeded.includes(e.taskKey)) succeeded.push(e.taskKey);
       } else {
+        failed.add(e.taskKey);
         results.push({ index, status: 'error', error: res.status === 0
           ? `${jiraMessage(res.data)} — o Jira pode ter gravado mesmo assim; confira a tarefa antes de repetir.`
           : `HTTP ${res.status} ${jiraMessage(res.data)}`.trim() });
       }
     }
 
-    return { results, transitions: await applyTransitions(scope, succeeded) };
+    // Conclui só a tarefa marcada cujos lançamentos deste envio foram todos gravados.
+    const toClose = succeeded.filter((k) => complete.includes(k) && !failed.has(k));
+    return { results, transitions: await applyTransitions(scope, succeeded, toClose, { closeGroups }) };
   }
 
   // Tarefa em "Aberto" e épico não iniciado vão para "Em Execução" (só tarefas com gravação bem-sucedida).
-  async function applyTransitions(scope, taskKeys) {
+  // complete: tarefas que vão até "Concluído"; a agrupadora vai junto quando todas as subtarefas
+  // dela ficam concluídas. O épico nunca é concluído pelo app.
+  async function applyTransitions(scope, taskKeys, complete = [], { closeGroups = true } = {}) {
     const transitions = [];
     const seenEpics = new Set();
-    const move = async (key, status, allowed) => {
-      if (!allowed.has(status)) return transitions.push({ key, status: 'unchanged', from: status });
+    const closed = [];
+    // Devolve true quando a issue terminou no alvo (inclusive se já estava lá).
+    const move = async (key, status, target, opts) => {
       try {
-        await transition(key);
-        transitions.push({ key, status: 'moved', from: status, to: TARGET });
+        const r = await moveTo(key, target, opts);
+        if (!r.path.length) {
+          transitions.push({ key, status: 'unchanged', from: r.from });
+          return r.from === target || target === DONE;
+        }
+        transitions.push({ key, status: 'moved', from: r.from, to: target, path: r.path });
+        return true;
       } catch (err) {
-        transitions.push({ key, status: 'error', from: status, error: err.message });
+        transitions.push({ key, status: 'error', from: err.from ?? status, to: target, error: err.message, ...(err.path?.length ? { path: err.path } : {}) });
+        return false;
       }
     };
     for (const key of taskKeys) {
       const t = scope.tasks.get(key);
       if (!t || t.loose) continue;
-      await move(key, t.status, TASK_FROM);
+      if (complete.includes(key)) {
+        if (isDone({ name: t.status })) transitions.push({ key, status: 'unchanged', from: t.status });
+        else if (await move(key, t.status, DONE)) closed.push(key);
+      } else if (TASK_FROM.has(t.status)) await move(key, t.status, TARGET);
+      else transitions.push({ key, status: 'unchanged', from: t.status });
       if (!seenEpics.has(t.epic.key)) {
         seenEpics.add(t.epic.key);
-        await move(t.epic.key, t.epic.status, EPIC_FROM);
+        if (EPIC_FROM.has(t.epic.status)) await move(t.epic.key, t.epic.status, TARGET, { direct: true });
+        else transitions.push({ key: t.epic.key, status: 'unchanged', from: t.epic.status });
+      }
+    }
+    if (closed.length && closeGroups) {
+      for (const g of await groupsToClose(scope, closed)) {
+        if (g.error) transitions.push({ key: g.key, status: 'error', to: DONE, error: g.error });
+        else await move(g.key, g.from, DONE);
       }
     }
     return transitions;

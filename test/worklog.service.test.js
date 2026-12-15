@@ -398,3 +398,94 @@ test('escopo: tarefas com outro CAT só entram quando atribuídas a você', asyn
   const { epics } = await svc.listTasks();
   assert.deepEqual(epics[0].tasks.map((t) => t.key), ['QSENSE-9', 'QSENSE-1']);
 });
+
+// ---------- concluir ao apontar ----------
+const WF = {
+  Aberto: ['Aguardando Execução', 'Em Homologação'],
+  'Aguardando Execução': ['Em Execução'],
+  'Em Execução': ['Aguardando Execução', 'Em Execução', 'Concluído', 'Cancelado'],
+};
+
+test('concluir: Aberto → Aguardando Execução → Em Execução → Concluído, um passo por vez', async () => {
+  const { svc, jira } = setup({ workflow: { ...WF, Aberto: ['Aguardando Execução'] } });
+  const r = await svc.submit({ entries: [entry('QSENSE-1', '2026-11-09', '08:00', 60)], complete: ['QSENSE-1'] });
+  assert.equal(jira.issues.get('QSENSE-1').fields.status.name, 'Concluído');
+  const t = r.transitions.find((x) => x.key === 'QSENSE-1');
+  assert.deepEqual([t.status, t.from, t.to, t.path], ['moved', 'Aberto', 'Concluído', ['Aguardando Execução', 'Em Execução', 'Concluído']]);
+  // o épico só vai para Em Execução, e só pela transição direta (aqui não existe: fica como está com erro)
+  assert.equal(jira.issues.get('BI-1').fields.status.name, 'Aberto');
+});
+
+test('concluir: usa a ida direta quando o Jira oferece', async () => {
+  const { svc, jira } = setup({ workflow: { ...WF, Aberto: ['Em Execução', 'Concluído'] } });
+  const r = await svc.submit({ entries: [entry('QSENSE-1', '2026-11-09', '08:00', 60)], complete: ['QSENSE-1'] });
+  assert.equal(jira.issues.get('QSENSE-1').fields.status.name, 'Concluído');
+  assert.deepEqual(r.transitions.find((x) => x.key === 'QSENSE-1').path, ['Concluído']);
+});
+
+test('sem concluir: subtarefa em Aberto chega a Em Execução passando por Aguardando Execução', async () => {
+  const { svc, jira } = setup({ workflow: WF });
+  const r = await svc.submit({ entries: [entry('QSENSE-1', '2026-11-09', '08:00', 60)] });
+  assert.equal(jira.issues.get('QSENSE-1').fields.status.name, 'Em Execução');
+  assert.deepEqual(r.transitions.find((x) => x.key === 'QSENSE-1').path, ['Aguardando Execução', 'Em Execução']);
+});
+
+test('concluir: falha num passo informa onde parou; o worklog fica gravado', async () => {
+  const { svc, jira } = setup({ workflow: WF, failTransitionTo: ['Concluído'] });
+  const r = await svc.submit({ entries: [entry('QSENSE-1', '2026-11-09', '08:00', 60)], complete: ['QSENSE-1'] });
+  assert.equal(r.results[0].status, 'created');
+  const t = r.transitions.find((x) => x.key === 'QSENSE-1');
+  assert.equal(t.status, 'error');
+  assert.match(t.error, /parou em "Em Execução"/);
+  assert.deepEqual(t.path, ['Aguardando Execução', 'Em Execução']);
+  assert.equal(jira.issues.get('QSENSE-1').fields.status.name, 'Em Execução');
+});
+
+test('concluir: tarefa com lançamento recusado não é concluída', async () => {
+  const { svc, jira } = setup({ workflow: WF, failWorklogFor: ['QSENSE-1'] });
+  await svc.submit({ entries: [entry('QSENSE-1', '2026-11-09', '08:00', 60), entry('QSENSE-3', '2026-11-09', '09:00', 60)], complete: ['QSENSE-1', 'QSENSE-3'] });
+  assert.equal(jira.issues.get('QSENSE-1').fields.status.name, 'Aberto');
+  assert.equal(jira.issues.get('QSENSE-3').fields.status.name, 'Concluído');
+});
+
+test('concluir: prévia mostra a tarefa indo para Concluído e as outras como hoje', async () => {
+  const { svc } = setup();
+  const r = await svc.preview({ items: [{ taskKey: 'QSENSE-1', minutes: 60, complete: true }, { taskKey: 'QSENSE-3', minutes: 30 }], from: '2026-11-09', to: '2026-11-09', schedule: DEFAULT_SCHEDULE });
+  assert.deepEqual(r.transitions, [
+    { key: 'QSENSE-1', from: 'Aberto', to: 'Concluído' },
+    { key: 'BI-1', from: 'Aberto', to: 'Em Execução' },
+    { key: 'QSENSE-3', from: 'Aberto', to: 'Em Execução' },
+  ]);
+});
+
+test('concluir: parte do status lido na hora (busca atrasada não faz a tarefa voltar)', async () => {
+  const { svc, jira } = setup({ workflow: WF });
+  await svc.listTasks(); // escopo lido com QSENSE-1 em Aberto
+  jira.issues.get('QSENSE-1').fields.status = { name: 'Em Execução' }; // mudou no Jira depois da busca
+  const realSearch = jira.client.call.bind(jira.client);
+  // a busca continua mostrando Aberto (índice atrasado)
+  jira.client.call = async (req) => {
+    const res = await realSearch(req);
+    if (req.path === '/rest/api/3/search/jql' && res.data?.issues) {
+      res.data = { ...res.data, issues: res.data.issues.map((i) => (i.key === 'QSENSE-1' ? { ...i, fields: { ...i.fields, status: { name: 'Aberto' } } } : i)) };
+    }
+    return res;
+  };
+  const r = await svc.submit({ entries: [entry('QSENSE-1', '2026-11-09', '08:00', 60)] });
+  const t = r.transitions.find((x) => x.key === 'QSENSE-1');
+  assert.deepEqual([t.status, t.from], ['unchanged', 'Em Execução']);
+  assert.ok(!jira.calls.some((c) => c.method === 'POST' && c.path === '/rest/api/3/issue/QSENSE-1/transitions'));
+});
+
+test('concluir: tarefa fora do caminho (ex.: Em Homologação) só usa a transição direta', async () => {
+  const { svc, jira } = setup({ workflow: { ...WF, 'Em Homologação': ['Aguardando Execução', 'Concluído'] } });
+  jira.issues.get('QSENSE-1').fields.status = { name: 'Em Homologação' };
+  const r = await svc.submit({ entries: [entry('QSENSE-1', '2026-11-09', '08:00', 60)], complete: ['QSENSE-1'] });
+  assert.deepEqual(r.transitions.find((x) => x.key === 'QSENSE-1').path, ['Concluído']);
+  jira.issues.get('QSENSE-3').fields.status = { name: 'Pausado' };
+  const { svc: svc2, jira: j2 } = setup({ workflow: { ...WF, Pausado: ['Aguardando Execução'] } });
+  j2.issues.get('QSENSE-3').fields.status = { name: 'Pausado' };
+  const r2 = await svc2.submit({ entries: [entry('QSENSE-3', '2026-11-09', '08:00', 60)], complete: ['QSENSE-3'] });
+  assert.equal(r2.transitions.find((x) => x.key === 'QSENSE-3').status, 'error');
+  assert.equal(j2.issues.get('QSENSE-3').fields.status.name, 'Pausado');
+});

@@ -287,6 +287,19 @@ test('worklog submit valida lançamentos', async () => {
   assert.deepEqual(calls[0][1].entries, [okEntry]);
 });
 
+test('worklog: concluir por tarefa na prévia e no envio', async () => {
+  const { svc, calls } = fakeWorklog();
+  const { post } = await start({ worklogService: svc });
+  assert.equal((await post('/api/worklog/preview', { ...okPreview, items: [{ taskKey: 'QSENSE-1', minutes: 60, complete: 'sim' }] })).status, 400);
+  assert.equal((await post('/api/worklog/submit', { entries: [okEntry], complete: 'QSENSE-1' })).status, 400);
+  assert.equal((await post('/api/worklog/submit', { entries: [okEntry], complete: ['QSENSE-9'] })).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await post('/api/worklog/preview', { ...okPreview, items: [{ taskKey: 'QSENSE-1', minutes: 60, complete: true }] })).status, 200);
+  assert.equal(calls[0][1].items[0].complete, true);
+  assert.equal((await post('/api/worklog/submit', { entries: [okEntry], complete: [okEntry.taskKey, okEntry.taskKey] })).status, 200);
+  assert.deepEqual(calls[1][1].complete, [okEntry.taskKey]);
+});
+
 test('worklog submit recusa Origin externo', async () => {
   const { svc, calls } = fakeWorklog();
   const { post } = await start({ worklogService: svc });
