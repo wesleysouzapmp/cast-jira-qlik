@@ -29,6 +29,13 @@ export function hasSupportTasks(item) {
 }
 
 // Com `onlyWithout`, fica só épico sem tarefa de apoio (os outros itens não recebem tarefa de apoio).
-export function filterSupportItems(items, { onlyWithout = false } = {}) {
-  return onlyWithout ? items.filter((i) => i.isEpic && !hasSupportTasks(i)) : items;
+// statuses: status do item (épico) a mostrar; vazio ou ausente = todos.
+export function filterSupportItems(items, { onlyWithout = false, statuses = [] } = {}) {
+  const want = new Set([...statuses].map(norm));
+  return items.filter((i) => (!onlyWithout || (i.isEpic && !hasSupportTasks(i))) && (!want.size || want.has(norm(i.status))));
+}
+
+// Status presentes na lista, na ordem em que aparecem (para o seletor da tela).
+export function itemStatuses(items) {
+  return [...new Set(items.map((i) => String(i.status ?? '').trim()).filter(Boolean))];
 }

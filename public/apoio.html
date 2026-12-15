@@ -40,6 +40,10 @@
         <span class="spacer"></span>
         <label class="inline"><input type="checkbox" id="onlyEpics" checked> Só épicos</label>
         <label class="inline" title="Marcado: só os épicos sem tarefa de apoio vinculada (sem tarefa de apoio e sem subtarefa na agrupadora). Desmarcado: todos."><input type="checkbox" id="onlyWithout"> Só sem tarefas de apoio</label>
+        <details class="status-filter" id="statusFilter">
+          <summary class="button-like" id="statusSummary">Status: todos</summary>
+          <div class="status-menu" id="statusOptions" role="group" aria-label="Filtrar por status"></div>
+        </details>
         <button id="btnToggleAll">Recolher tudo</button>
         <button id="btnRefresh">Atualizar</button>
         <button id="btnCreate" class="primary" disabled>Criar tarefa de apoio</button>

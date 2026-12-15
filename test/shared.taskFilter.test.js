@@ -34,3 +34,18 @@ test('hasSupportTasks: tarefa antiga ou subtarefa da agrupadora contam; agrupado
   assert.deepEqual(filterSupportItems(items, { onlyWithout: true }).map((i) => i.key), ['BI-1', 'BI-3']);
   assert.equal(filterSupportItems(items).length, 5);
 });
+
+test('filterSupportItems: filtra por status (vários), sozinho ou junto com "sem tarefa de apoio"', async () => {
+  const { filterSupportItems, itemStatuses } = await import('../src/shared/taskFilter.js');
+  const items = [
+    { key: 'BI-1', isEpic: true, status: 'Aberto', existing: [] },
+    { key: 'BI-2', isEpic: true, status: 'Em Execução', existing: [{ key: 'Q-1' }] },
+    { key: 'BI-3', isEpic: true, status: 'Em Execução', existing: [] },
+    { key: 'BI-4', isEpic: true, status: 'Concluído', existing: [] },
+  ];
+  assert.deepEqual(itemStatuses(items), ['Aberto', 'Em Execução', 'Concluído']);
+  assert.deepEqual(filterSupportItems(items, { statuses: ['Em Execução'] }).map((i) => i.key), ['BI-2', 'BI-3']);
+  assert.deepEqual(filterSupportItems(items, { statuses: ['aberto', 'Concluído'] }).map((i) => i.key), ['BI-1', 'BI-4']);
+  assert.deepEqual(filterSupportItems(items, { statuses: ['Em Execução'], onlyWithout: true }).map((i) => i.key), ['BI-3']);
+  assert.equal(filterSupportItems(items, { statuses: [] }).length, 4);
+});

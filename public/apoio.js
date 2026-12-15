@@ -2,7 +2,7 @@
 // mantém os rascunhos (subtarefas com CAT, tamanho e atividades) e cria, pelo assistente, a agrupadora do épico, as subtarefas e
 // os apontamentos. Texto vindo do Jira ou dos rascunhos entra sempre por textContent/value.
 import { parseDuration, formatDuration } from '/lib/time.js';
-import { filterSupportItems } from '/lib/taskFilter.js';
+import { filterSupportItems, itemStatuses } from '/lib/taskFilter.js';
 import {
   PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT, DRAFT_LIMITS, DRAFT_CAT_GONE, DRAFT_SIZE_GONE,
   subtaskCount, shortageMessage, proposeSubtasks, proposeFromDraft, flattenDraft, describeBlock, keepEditedPicks,
@@ -109,16 +109,45 @@ function taskLabel(t) {
 const selectable = (i) => i.isEpic;
 
 // Árvore: o épico na linha de cima e, abaixo, as tarefas de apoio antigas, a agrupadora e as subtarefas dela.
-// "Só sem tarefas de apoio": filtra na tela o que já veio do servidor (sem nova busca no Jira).
-const shownItems = () => filterSupportItems(state.items, { onlyWithout: $('onlyWithout').checked });
+// "Só sem tarefas de apoio" e status: filtram na tela o que já veio do servidor (sem nova busca no Jira).
+// statusFilter: status escolhidos (vazio = todos); o navegador lembra a escolha.
+const statusFilter = new Set();
+const shownItems = () => filterSupportItems(state.items, { onlyWithout: $('onlyWithout').checked, statuses: statusFilter });
+const saveFilters = () => {
+  try {
+    localStorage.setItem('apoio.onlyWithout', $('onlyWithout').checked ? '1' : '0');
+    localStorage.setItem('apoio.statuses', JSON.stringify([...statusFilter]));
+  } catch { /* sem armazenamento */ }
+};
+
+// Menu de status: as opções são os status presentes na lista carregada, com a quantidade de cada.
+// Um status escolhido que sumiu da lista continua aparecendo (para dar para desmarcar).
+function renderStatusFilter() {
+  const present = itemStatuses(state.items);
+  const all = [...present, ...[...statusFilter].filter((x) => !present.includes(x))];
+  const count = (st) => state.items.filter((i) => String(i.status ?? '').trim() === st).length;
+  const boxes = all.map((st) => {
+    const c = el('input', { type: 'checkbox', checked: statusFilter.has(st) });
+    c.addEventListener('change', () => { c.checked ? statusFilter.add(st) : statusFilter.delete(st); saveFilters(); renderItems(); });
+    return el('label', {}, c, st, el('span', { class: 'status-count' }, String(count(st))));
+  });
+  const clear = el('button', { type: 'button', class: 'link status-clear', disabled: !statusFilter.size }, 'Mostrar todos os status');
+  clear.addEventListener('click', () => { statusFilter.clear(); saveFilters(); renderItems(); });
+  $('statusOptions').replaceChildren(...(boxes.length ? boxes : [el('span', { class: 'muted' }, 'Nenhum status na lista.')]), clear);
+  const picked = [...statusFilter];
+  $('statusSummary').textContent = !picked.length ? 'Status: todos' : picked.length === 1 ? `Status: ${picked[0]}` : `Status: ${picked.length} escolhidos`;
+}
 
 function renderItems() {
   const tbody = $('items');
+  renderStatusFilter();
   const shown = shownItems();
   const plural = (n) => `${n} ${n === 1 ? 'item' : 'itens'}`;
   $('count').textContent = shown.length === state.items.length ? plural(state.items.length) : `${shown.length} de ${plural(state.items.length)}`;
   if (!shown.length) {
-    tbody.replaceChildren(el('tr', {}, el('td', { colSpan: 6, class: 'muted' }, state.items.length ? 'Todos os épicos já têm tarefa de apoio vinculada.' : 'Nenhum item atribuído a você.')));
+    const why = !state.items.length ? 'Nenhum item atribuído a você.'
+      : statusFilter.size ? 'Nenhum item com os filtros escolhidos.' : 'Todos os épicos já têm tarefa de apoio vinculada.';
+    tbody.replaceChildren(el('tr', {}, el('td', { colSpan: 6, class: 'muted' }, why)));
     updateButtons();
     return;
   }
@@ -1012,11 +1041,15 @@ async function init() {
 
   $('onlyEpics').addEventListener('change', load);
   // Preferência do navegador (só conveniência): lembra o filtro entre visitas.
-  try { $('onlyWithout').checked = localStorage.getItem('apoio.onlyWithout') === '1'; } catch { /* sem armazenamento */ }
-  $('onlyWithout').addEventListener('change', () => {
-    try { localStorage.setItem('apoio.onlyWithout', $('onlyWithout').checked ? '1' : '0'); } catch { /* sem armazenamento */ }
-    renderItems();
-  });
+  try {
+    $('onlyWithout').checked = localStorage.getItem('apoio.onlyWithout') === '1';
+    const saved = JSON.parse(localStorage.getItem('apoio.statuses') ?? '[]');
+    if (Array.isArray(saved)) saved.filter((x) => typeof x === 'string').forEach((x) => statusFilter.add(x));
+  } catch { /* sem armazenamento */ }
+  $('onlyWithout').addEventListener('change', () => { saveFilters(); renderItems(); });
+  // Fecha o menu de status ao clicar fora dele ou com Esc.
+  document.addEventListener('click', (ev) => { if (!$('statusFilter').contains(ev.target)) $('statusFilter').open = false; });
+  $('statusFilter').addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { $('statusFilter').open = false; $('statusSummary').focus(); } });
   $('btnRefresh').addEventListener('click', () => { state.results.clear(); load(); });
   $('btnToggleAll').addEventListener('click', () => {
     const epics = shownItems().filter((i) => i.isEpic).map((i) => i.key);

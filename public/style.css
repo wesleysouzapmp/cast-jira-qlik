@@ -619,3 +619,15 @@ table.small { display: block; max-width: 100%; overflow-x: auto; }
 /* Editor de rascunho: subtarefas com as atividades dentro. */
 .tk-row.tpl-sub { background: var(--panel); border-color: var(--border-strong); }
 .tpl-sub .tk-row { margin-bottom: 0; }
+
+/* Tarefas de apoio: filtro de status (lista de caixas num menu suspenso). */
+.status-filter { position: relative; }
+.status-filter > summary { list-style: none; gap: 6px; }
+.status-filter > summary::-webkit-details-marker { display: none; }
+.status-filter > summary::after { content: "▾"; font-size: 11px; color: var(--muted); }
+.status-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 220px; max-height: 320px; overflow: auto; display: flex; flex-direction: column; gap: 2px; padding: 8px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); }
+.status-menu label { display: flex; flex-direction: row; align-items: center; font-size: 13px; color: var(--text); gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.status-menu label:hover { background: var(--bg); }
+.status-menu input[type="checkbox"] { height: auto; }
+.status-menu .status-count { margin-left: auto; color: var(--muted); font-size: 12px; }
+.status-menu .status-clear { margin-top: 4px; justify-content: center; }
