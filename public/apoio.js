@@ -237,6 +237,8 @@ function newWizard(epicKey) {
   return {
     // notes: descrição livre do passo 2 (gera as atividades e abre a descrição da agrupadora nova).
     epicKey, step: 0, status: null, epic: null, groupSummary: GROUP_TITLE, notes: '', notesInfo: null,
+    // genAsk: pergunta "Como gerar as atividades?" aberta; genFrom: 'text' ou 'draft'; genDraft: id do rascunho.
+    genAsk: false, genFrom: 'text', genDraft: null,
     // activities[k].origin: subtarefa do rascunho carregado de onde veio a linha (null = linha nova).
     // draft: subtarefas do rascunho carregado ([{ cat, size }]) ou null.
     activities: [{ action: '', text: '', origin: null }], draft: null, totalText: '', blocks: null, subs: [], picks: [],
@@ -475,12 +477,7 @@ function stepActivities() {
     if (!t) return;
     const hasText = wz.activities.some((a) => a.text.trim());
     if (hasText && !confirm('Carregar o rascunho substitui as atividades atuais. Continuar?')) return;
-    wz.activities = flattenDraft(t.subtasks);
-    wz.draft = t.subtasks.map((x) => ({ cat: x.cat ?? null, size: x.size ?? null }));
-    wz.templateId = t.id;
-    wz.subsKey = null;
-    wz.subs = []; // outro rascunho: o passo 4 recomeça dele (sem as escolhas do anterior)
-    wz.picks = [];
+    applyDraft(t);
     redraw();
   });
   const loaded = wz.draft ? [el('p', { class: 'help' }, `Rascunho com ${plural(wz.draft.length, 'subtarefa', 'subtarefas')}: se as horas derem a mesma quantidade, o agrupamento do rascunho é mantido; senão cada subtarefa herda o CAT e o tamanho da subtarefa do rascunho de onde vem a sua 1ª atividade.`)] : [];
@@ -488,18 +485,80 @@ function stepActivities() {
     ...loaded, ...activityRows(wz.activities, redraw), el('div', { class: 'tk-tools' }, add, el('span', { class: 'spacer' }), pick, loadBtn), ...draftSaveTools()];
 }
 
-// Descrição livre: "Gerar atividades" pede ao servidor as linhas (pela IA com a chave de Minha conta,
+// Troca as atividades pelas do rascunho t (o passo 4 recomeça dele, sem as escolhas do anterior).
+function applyDraft(t) {
+  wz.activities = flattenDraft(t.subtasks);
+  wz.draft = t.subtasks.map((x) => ({ cat: x.cat ?? null, size: x.size ?? null }));
+  wz.templateId = t.id;
+  wz.subsKey = null;
+  wz.subs = [];
+  wz.picks = [];
+  wz.notesInfo = null;
+}
+
+// Descrição livre: "Gerar atividades" pergunta de onde vêm as atividades (o texto da descrição ou
+// um rascunho). Pelo texto, pede ao servidor as linhas (pela IA com a chave de Minha conta,
 // ou uma por linha sem ela) e substitui a lista para revisar. Na agrupadora criada agora, o texto
 // também abre a descrição no Jira.
 function notesBox(redraw) {
   const count = el('span', { class: 'muted' }, `${wz.notes.length}/${GROUP_LIMITS.notes}`);
   const area = textInput(wz.notes, { tag: 'textarea', rows: 4, maxLength: GROUP_LIMITS.notes, 'aria-label': 'Descrição do que será feito',
     placeholder: 'Ex.: Analisar o script de carga atual e o documento de negócio. Ajustar o painel de vendas com os novos filtros. Testar com o gestor e publicar.' },
-  (v) => { wz.notes = v; count.textContent = `${v.length}/${GROUP_LIMITS.notes}`; gen.disabled = wz.busy || !v.trim(); });
-  const gen = el('button', { type: 'button', disabled: wz.busy || !wz.notes.trim() }, 'Gerar atividades');
-  gen.addEventListener('click', async () => {
+  (v) => {
+    wz.notes = v; count.textContent = `${v.length}/${GROUP_LIMITS.notes}`;
+    // Pergunta aberta: liga/desliga "com base no texto" e o Gerar sem redesenhar (o campo perderia o foco).
+    if (fromText) fromText.disabled = !v.trim();
+    if (go) go.disabled = !ready();
+  });
+  const usable = state.templates.filter((t) => t.usable);
+  const gen = el('button', { type: 'button', disabled: wz.busy || wz.genAsk }, 'Gerar atividades');
+  gen.addEventListener('click', () => { wz.genAsk = true; wz.genFrom = wz.notes.trim() || !usable.length ? 'text' : 'draft'; redraw(); });
+
+  // Pergunta: com base no texto ou usando um rascunho.
+  let fromText = null;
+  let go = null;
+  let ready = () => false;
+  const ask = [];
+  if (wz.genAsk) {
+    const radio = (value, label, disabled) => {
+      const r = el('input', { type: 'radio', name: 'genFrom', value, checked: wz.genFrom === value, disabled });
+      r.addEventListener('change', () => { wz.genFrom = value; redraw(); });
+      return [r, el('label', { class: 'inline' }, r, label)];
+    };
+    const [rt, lt] = radio('text', 'Criar com base no texto da descrição', !wz.notes.trim());
+    fromText = rt;
+    const [, ld] = radio('draft', 'Usar um rascunho', !usable.length);
+    const pick = el('select', { 'aria-label': 'Rascunho para gerar', disabled: wz.genFrom !== 'draft' || !usable.length },
+      el('option', { value: '' }, usable.length ? 'escolha um rascunho' : 'nenhum rascunho'),
+      ...usable.map((t) => el('option', { value: t.id }, `${t.name}${t.public ? '' : ' (privado)'} · ${plural(t.subtasks.length, 'subtarefa', 'subtarefas')}, ${plural(draftActivityCount(t), 'atividade', 'atividades')}`)));
+    pick.value = wz.genDraft ?? state.lastUsedId ?? '';
+    pick.addEventListener('change', () => { wz.genDraft = pick.value; go.disabled = !ready(); });
+    ready = () => (wz.genFrom === 'text' ? Boolean(wz.notes.trim()) : Boolean(pick.value));
+    go = el('button', { type: 'button', class: 'primary', disabled: !ready() }, 'Gerar');
+    const cancel = el('button', { type: 'button' }, 'Cancelar');
+    cancel.addEventListener('click', () => { wz.genAsk = false; redraw(); });
+    go.addEventListener('click', async () => {
+      if (wz.genFrom === 'draft') {
+        const t = usable.find((x) => x.id === pick.value);
+        if (!t) return;
+        if (wz.activities.some((a) => a.text.trim()) && !confirm('Usar o rascunho substitui as atividades atuais. Continuar?')) return;
+        applyDraft(t);
+        wz.genAsk = false;
+        redraw();
+        return;
+      }
+      await fromDescription();
+    });
+    ask.push(el('div', { class: 'gen-ask' },
+      el('strong', {}, 'Como gerar as atividades?'),
+      lt,
+      el('div', { class: 'tk-tools' }, ld, pick),
+      el('div', { class: 'tk-tools' }, go, cancel)));
+  }
+
+  async function fromDescription() {
     if (wz.activities.some((a) => a.text.trim()) && !confirm('Gerar atividades substitui as atividades atuais. Continuar?')) return;
-    wz.busy = true; gen.disabled = true; gen.textContent = 'Gerando…';
+    wz.busy = true;
     showError('', 'wzError');
     try {
       const r = await api('/api/support/activities/suggest', { description: wz.notes });
@@ -507,13 +566,14 @@ function notesBox(redraw) {
       wz.activities = r.activities.map((a) => ({ action: a.action, text: a.text, origin: null }));
       wz.draft = null; wz.templateId = null; wz.subsKey = null; wz.subs = []; wz.picks = [];
       wz.notesInfo = { source: r.source, warning: r.warning ?? null, blank: r.activities.filter((a) => !a.action).length };
+      wz.genAsk = false;
     } catch (e) {
       showError(`Não foi possível gerar as atividades: ${e.message}`, 'wzError');
     } finally {
       wz.busy = false;
       redraw();
     }
-  });
+  }
   const info = wz.notesInfo;
   const where = wz.status?.status === 'existing'
     ? `A agrupadora ${wz.status.key} já existe: a descrição serve só para gerar as atividades.`
@@ -521,6 +581,7 @@ function notesBox(redraw) {
   return [
     field('Descrição do que será feito', area, 'wide'),
     el('div', { class: 'tk-tools' }, gen, count, el('span', { class: 'muted' }, where)),
+    ...ask,
     info ? el('p', { class: info.warning ? 'bad' : 'help' },
       info.warning ?? (info.source === 'ia' ? 'Atividades sugeridas pela IA a partir da descrição: revise antes de continuar.' : 'Uma atividade por linha da descrição (sem chave Anthropic em Minha conta): revise antes de continuar.'),
       info.blank ? ` ${plural(info.blank, 'linha está', 'linhas estão')} sem ação: escolha na lista.` : '') : null,

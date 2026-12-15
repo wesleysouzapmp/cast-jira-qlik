@@ -631,3 +631,6 @@ table.small { display: block; max-width: 100%; overflow-x: auto; }
 .status-menu input[type="checkbox"] { height: auto; }
 .status-menu .status-count { margin-left: auto; color: var(--muted); font-size: 12px; }
 .status-menu .status-clear { margin-top: 4px; justify-content: center; }
+
+/* Assistente: pergunta de "Gerar atividades" (texto ou rascunho). */
+.gen-ask { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; padding: 12px 16px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg); }
