@@ -344,6 +344,21 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
     throw Object.assign(new Error(`transição para "${target}" não concluída`), { path, from });
   }
 
+  // Leva cada issue até Concluído pelo caminho de status (tela Tarefas de apoio, botão Concluir).
+  // Devolve [{ key, status: 'moved' | 'unchanged' | 'error', from, path?, error? }] na ordem pedida.
+  async function completeIssues(keys) {
+    const out = [];
+    for (const key of keys) {
+      try {
+        const r = await moveTo(key, DONE);
+        out.push(r.path.length ? { key, status: 'moved', from: r.from, to: DONE, path: r.path } : { key, status: 'unchanged', from: r.from });
+      } catch (err) {
+        out.push({ key, status: 'error', from: err.from ?? '', to: DONE, error: err.message, ...(err.path?.length ? { path: err.path } : {}) });
+      }
+    }
+    return out;
+  }
+
   function overlaps(a, b) {
     return a.date === b.date && a.startMin < b.endMin && b.startMin < a.endMin;
   }
@@ -569,5 +584,5 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
   }
 
   const ust = createUstCalculator({ client, baseUrl, myWorklogs: (from, to) => myWorklogs(from, to) });
-  return { aiEnabled: Boolean(ai?.enabled), holidaysBetween: (from, to) => holidays.between(from, to), listTasks, describe, myWorklogs, busy, preview, aiComments, submit, batch, autoLog, findBySummary, ustSummary: ust.summary, sizeAnalysis: ust.sizeAnalysis, changeSizes: ust.changeSizes };
+  return { aiEnabled: Boolean(ai?.enabled), holidaysBetween: (from, to) => holidays.between(from, to), listTasks, describe, myWorklogs, busy, preview, aiComments, submit, batch, autoLog, findBySummary, completeIssues, ustSummary: ust.summary, sizeAnalysis: ust.sizeAnalysis, changeSizes: ust.changeSizes };
 }

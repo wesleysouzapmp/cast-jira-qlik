@@ -46,9 +46,10 @@
         </details>
         <button id="btnToggleAll">Recolher tudo</button>
         <button id="btnRefresh">Atualizar</button>
+        <button id="btnComplete" disabled title="Escolha um épico que tenha tarefas de apoio">Concluir tarefas de apoio</button>
         <button id="btnCreate" class="primary" disabled>Criar tarefa de apoio</button>
       </div>
-      <p class="help">Escolha <strong>um</strong> épico e clique em Criar tarefa de apoio. Cada épico tem uma tarefa agrupadora (Apoio › CAT-87, não contabilizada); o trabalho fica nas subtarefas dela, uma a cada 7h30, com CAT e tamanho próprios, e as horas já são apontadas ao confirmar.</p>
+      <p class="help">Escolha <strong>um</strong> épico e clique em Criar tarefa de apoio. Cada épico tem uma tarefa agrupadora (Apoio › CAT-87, não contabilizada); o trabalho fica nas subtarefas dela, uma a cada 7h30, com CAT e tamanho próprios, e as horas já são apontadas ao confirmar. Para fechar o trabalho de um épico, escolha-o e clique em Concluir tarefas de apoio: você marca as tarefas, vê a prévia e só então o Jira muda (o épico fica como está).</p>
       <div id="truncatedNote" class="banner" hidden>Mostrando os primeiros 1000 itens atribuídos.</div>
       <div id="errorBox" class="error" hidden></div>
       <div class="grid-wrap">
@@ -76,6 +77,17 @@
       </table>
     </section>
   </main>
+
+  <dialog id="completeDialog" class="wide">
+    <h2 id="cpTitle">Concluir tarefas de apoio</h2>
+    <div id="cpError" class="error" hidden></div>
+    <div id="cpBody" class="wz-body"></div>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button id="cpCancel">Cancelar</button>
+      <button id="cpGo" class="primary" disabled>Concluir</button>
+    </div>
+  </dialog>
 
   <dialog id="wizardDialog" class="wide">
     <h2 id="wzTitle">Criar tarefa de apoio</h2>

@@ -209,6 +209,9 @@ function updateButtons() {
   $('btnCreate').disabled = !state.selected || state.busy;
   $('btnCreate').textContent = state.selected ? `Criar tarefa de apoio em ${state.selected}` : 'Criar tarefa de apoio';
   $('btnRefresh').disabled = state.busy;
+  const picked = state.items.find((i) => i.key === state.selected);
+  $('btnComplete').disabled = !picked?.existing?.length || state.busy;
+  $('btnComplete').textContent = picked ? `Concluir tarefas de apoio de ${picked.key}` : 'Concluir tarefas de apoio';
   const epics = shownItems().filter((i) => i.isEpic);
   $('btnToggleAll').textContent = epics.length && epics.every((i) => state.collapsed.has(i.key)) ? 'Expandir tudo' : 'Recolher tudo';
 }
@@ -224,6 +227,104 @@ async function load() {
     showError(`Não foi possível carregar os itens: ${e.message}`);
   }
   renderItems();
+}
+
+// ---------- concluir tarefas de apoio ----------
+// cp: { epicKey, tree (prévia lida na hora), picked: Set de chaves, busy, result }.
+let cp = null;
+
+async function openComplete() {
+  cp = { epicKey: state.selected, tree: null, picked: new Set(), busy: true, result: null };
+  showError('', 'cpError');
+  $('cpTitle').textContent = `Concluir tarefas de apoio de ${cp.epicKey}`;
+  $('completeDialog').showModal();
+  renderComplete();
+  try {
+    cp.tree = await api(`/api/support/complete?epic=${encodeURIComponent(cp.epicKey)}`);
+    for (const t of cp.tree.tasks) if (!t.done) cp.picked.add(t.key);
+  } catch (e) {
+    showError(`Não foi possível ler as tarefas: ${e.message}`, 'cpError');
+  } finally {
+    cp.busy = false;
+    renderComplete();
+  }
+}
+
+// Agrupadoras que vão para Concluído com a escolha atual: nenhuma subtarefa fica aberta.
+function groupsClosing() {
+  const done = new Map(cp.tree.tasks.map((t) => [t.key, t.done]));
+  return cp.tree.groups.filter((g) => !g.done && g.subtasks.every((k) => done.get(k) || cp.picked.has(k)));
+}
+
+function renderComplete() {
+  const body = $('cpBody');
+  const go = $('cpGo');
+  if (cp.result) {
+    go.hidden = true;
+    $('cpCancel').textContent = 'Fechar';
+    const urlOf = new Map([...cp.tree.tasks, ...cp.tree.groups].map((x) => [x.key, x.url]));
+    const rows = cp.result.transitions.map((t) => el('li', {},
+      urlOf.get(t.key) ? link(t.key, urlOf.get(t.key)) : t.key, ' ',
+      t.status === 'moved' ? el('span', { class: 'ok' }, `${t.group ? 'agrupadora ' : ''}concluída (${[t.from, ...(t.path ?? [])].join(' → ')})`)
+        : t.status === 'unchanged' ? el('span', { class: 'muted' }, `sem mudança (${t.from})`)
+          : el('span', { class: 'bad' }, `erro — ${t.error}`)));
+    const fails = cp.result.transitions.filter((t) => t.status === 'error').length;
+    body.replaceChildren(
+      el('p', { class: fails ? 'bad' : 'ok' }, fails ? `${fails} ${fails === 1 ? 'tarefa não foi concluída' : 'tarefas não foram concluídas'}. Confira no Jira.` : 'Pronto.'),
+      el('ul', {}, ...rows),
+      el('p', { class: 'muted' }, `O épico ${cp.epicKey} não muda.`));
+    return;
+  }
+  go.hidden = false;
+  $('cpCancel').textContent = 'Cancelar';
+  if (!cp.tree) {
+    body.replaceChildren(el('p', { class: 'muted' }, cp.busy ? 'Lendo as tarefas no Jira…' : ''));
+    go.disabled = true;
+    return;
+  }
+  const open = cp.tree.tasks.filter((t) => !t.done);
+  const closing = groupsClosing();
+  const line = (t) => {
+    const c = el('input', { type: 'checkbox', checked: cp.picked.has(t.key), disabled: cp.busy });
+    c.addEventListener('change', () => { c.checked ? cp.picked.add(t.key) : cp.picked.delete(t.key); renderComplete(); });
+    const where = t.kind === 'sub' ? `subtarefa de ${t.groupKey}` : 'tarefa de apoio';
+    return el('label', { class: 'cp-line' }, c, el('span', {}, el('strong', {}, t.key), ` — ${t.summary} `,
+      el('span', { class: 'muted' }, `(${t.status}; ${where})`), t.mine ? null : el('span', { class: 'bad' }, ' de outra pessoa')));
+  };
+  const parts = [];
+  if (!open.length) parts.push(el('p', { class: 'muted' }, 'Todas as tarefas de apoio deste épico já estão concluídas.'));
+  else {
+    const all = el('button', { type: 'button', class: 'link', disabled: cp.busy }, cp.picked.size === open.length ? 'Desmarcar todas' : 'Marcar todas');
+    all.addEventListener('click', () => { if (cp.picked.size === open.length) cp.picked.clear(); else open.forEach((t) => cp.picked.add(t.key)); renderComplete(); });
+    parts.push(el('p', {}, 'Marque as tarefas que vão para Concluído. O app segue o caminho Aberto → Aguardando Execução → Em Execução → Concluído (ou direto, quando o Jira permite). ', all),
+      ...open.map(line));
+  }
+  const doneList = cp.tree.tasks.filter((t) => t.done);
+  if (doneList.length) parts.push(el('p', { class: 'muted' }, `Já concluídas: ${doneList.map((t) => t.key).join(', ')}.`));
+  for (const g of cp.tree.groups) {
+    if (g.done) parts.push(el('p', { class: 'muted' }, `Agrupadora ${g.key}: já concluída.`));
+    else if (closing.includes(g)) parts.push(el('p', { class: 'ok' }, `Agrupadora ${g.key}: vai para Concluído junto (nenhuma subtarefa fica aberta).`));
+    else parts.push(el('p', { class: 'muted' }, `Agrupadora ${g.key}: continua aberta (sobram subtarefas abertas).`));
+  }
+  parts.push(el('p', { class: 'muted' }, `O épico ${cp.epicKey} não muda.`));
+  body.replaceChildren(...parts);
+  const total = cp.picked.size + closing.length;
+  go.disabled = cp.busy || !cp.picked.size;
+  go.textContent = cp.busy ? 'Concluindo…' : total ? `Concluir ${total} ${total === 1 ? 'tarefa' : 'tarefas'}` : 'Concluir';
+}
+
+async function runCompleteNow() {
+  cp.busy = true;
+  showError('', 'cpError');
+  renderComplete();
+  try {
+    cp.result = await api('/api/support/complete', { epicKey: cp.epicKey, keys: [...cp.picked] });
+  } catch (e) {
+    showError(e.message, 'cpError');
+  } finally {
+    cp.busy = false;
+    renderComplete();
+  }
 }
 
 // ---------- assistente ----------
@@ -1160,6 +1261,11 @@ async function init() {
     renderItems();
   });
   $('btnCreate').addEventListener('click', openWizard);
+  $('btnComplete').addEventListener('click', openComplete);
+  $('cpCancel').addEventListener('click', () => $('completeDialog').close());
+  $('cpGo').addEventListener('click', runCompleteNow);
+  $('completeDialog').addEventListener('cancel', (ev) => { if (cp?.busy) ev.preventDefault(); });
+  $('completeDialog').addEventListener('close', () => { const reload = Boolean(cp?.result); cp = null; if (reload) load(); });
   $('wzCancel').addEventListener('click', () => $('wizardDialog').close());
   // Voltar ao passo 1 relê a agrupadora (pode ter sido criada em outro lugar); o resto do assistente fica.
   $('wzBack').addEventListener('click', () => { if (wz && wz.step > 0) { wz.step--; showError('', 'wzError'); renderWizard(); if (wz.step === 0) loadGroup(); } });

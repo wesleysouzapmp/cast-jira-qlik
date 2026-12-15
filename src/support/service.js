@@ -535,7 +535,7 @@ export function createSupportService({ client, baseUrl, now = () => Date.now(), 
   const recentTasks = (epicKey) => (created.get(epicKey) ?? []).map((t) => ({ key: t.key, info: t.info }));
 
   return {
-    listItems, preview, create, exclusive, prepareCreate, createTask, createEpic, listSpaces, listLoose, recentTasks,
+    listItems, preview, create, resolve, myAccountId, exclusive, prepareCreate, createTask, createEpic, listSpaces, listLoose, recentTasks,
     subtaskType, prepareGroup, subtaskOptions, groupsOf, subtasksOf, createGroup, createSubtask,
   };
 }

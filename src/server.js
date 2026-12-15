@@ -6,6 +6,7 @@ import { JiraError } from './support/service.js';
 import { validateDraft, validateTask } from './support/templates.js';
 import { parseGroupInput, groupStatus, previewGroup, createGroupFlow } from './support/group.js';
 import { ACTIONS } from './support/actions.js';
+import { parseCompleteInput, previewComplete, runComplete } from './support/complete.js';
 import { PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT, activitiesFromText } from './shared/groupPlan.js';
 import { createTemplateRepo, SYSTEM_TEMPLATE_ID } from './db/templates.js';
 import { epicSpaceFor } from './db/userData.js';
@@ -233,6 +234,24 @@ function registerSupportRoutes(app, { audit, catalog, templates, users, db, auto
       logHours: input.logHours,
       worklogs: input.worklogs?.length ?? 0,
       worklogsCreated: (out.worklogs ?? []).filter((w) => w.status === 'created').length,
+    });
+    return out;
+  }));
+
+  // Botão Concluir: prévia (lida na hora, nada é gravado) e conclusão das tarefas escolhidas do épico;
+  // a agrupadora vai junto quando nenhuma subtarefa fica aberta. O épico não muda.
+  app.get('/api/support/complete', handle((req, ctx) => {
+    const key = req.query.epic;
+    if (typeof key !== 'string' || !KEY_RE.test(key)) throw new BadRequest('Chave do épico inválida.');
+    return previewComplete(ctx, key);
+  }));
+  app.post('/api/support/complete', handle(async (req, ctx) => {
+    const input = checked(parseCompleteInput)(req.body);
+    const out = await runComplete(ctx, input);
+    auditWeb(audit, req, 'support.complete', {
+      epic: input.epicKey, keys: input.keys,
+      moved: out.transitions.filter((x) => x.status === 'moved').map((x) => x.key),
+      errors: out.transitions.filter((x) => x.status === 'error').map((x) => x.key),
     });
     return out;
   }));

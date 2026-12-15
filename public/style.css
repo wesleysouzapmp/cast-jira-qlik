@@ -610,6 +610,7 @@ table.small { display: block; max-width: 100%; overflow-x: auto; }
 .wz-steps li.on { color: var(--accent); font-weight: 500; }
 .wz-steps li.done { color: var(--muted); }
 .wz-body { display: grid; gap: 8px; min-height: 120px; }
+.cp-line { display: flex; flex-direction: row; align-items: baseline; gap: 8px; }
 .wz-body label.wide { display: grid; gap: 4px; }
 .wz-body input.wide-input { width: 100%; }
 .wz-acts { margin: 0 0 0 20px; padding: 0; font-size: 13px; color: var(--muted); }

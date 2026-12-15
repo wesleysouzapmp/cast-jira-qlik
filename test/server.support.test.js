@@ -237,3 +237,20 @@ test('POST /group sem apontar (logHours false): sem grade, só agrupadora e subt
   const [[, d]] = audits(t.db);
   assert.deepEqual([d.logHours, d.worklogs, d.worklogsCreated], [false, 0, 0]);
 });
+
+// ---------- concluir tarefas de apoio ----------
+test('concluir: prévia não grava; POST valida (400), conclui e audita', async () => {
+  const t = await setup({ workflow: { Aberto: ['Concluído'] } });
+  const pv = await t.json('GET', '/api/support/complete?epic=BI-1');
+  assert.equal(pv.status, 200);
+  assert.deepEqual((await pv.json()).tasks.map((x) => [x.key, x.done]), [['QSENSE-1', false]]);
+  assert.equal((await t.json('GET', '/api/support/complete?epic=nada')).status, 400);
+  assert.equal(t.jira.calls.filter((c) => c.method === 'POST' && /transitions/.test(c.path)).length, 0);
+  const bad = await t.json('POST', '/api/support/complete', { epicKey: 'BI-1', keys: [] });
+  assert.equal(bad.status, 400);
+  const res = await t.json('POST', '/api/support/complete', { epicKey: 'BI-1', keys: ['QSENSE-1'] });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).transitions.map((x) => [x.key, x.status]), [['QSENSE-1', 'moved']]);
+  assert.equal(t.jira.issues.get('QSENSE-1').fields.status.name, 'Concluído');
+  assert.deepEqual(audits(t.db).at(-1), ['support.complete', { epic: 'BI-1', keys: ['QSENSE-1'], moved: ['QSENSE-1'], errors: [] }]);
+});
