@@ -20,3 +20,15 @@ export function onlyWorkable(epics) {
   }
   return { epics: kept, hidden };
 }
+
+// Tela "Tarefas de apoio": o épico tem tarefa de apoio vinculada? Conta tarefa de apoio direta no
+// épico (antigas) ou subtarefa da agrupadora; a agrupadora sozinha (sem subtarefas) não conta,
+// porque não recebe horas nem UST. item: { isEpic, existing: [{ group, subtasks }] }.
+export function hasSupportTasks(item) {
+  return (item.existing ?? []).some((t) => (t.group ? (t.subtasks ?? []).length > 0 : true));
+}
+
+// Com `onlyWithout`, fica só épico sem tarefa de apoio (os outros itens não recebem tarefa de apoio).
+export function filterSupportItems(items, { onlyWithout = false } = {}) {
+  return onlyWithout ? items.filter((i) => i.isEpic && !hasSupportTasks(i)) : items;
+}

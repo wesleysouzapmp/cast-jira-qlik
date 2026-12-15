@@ -20,3 +20,17 @@ test('onlyWorkable não altera a lista original', () => {
   onlyWorkable(epics);
   assert.equal(epics[0].tasks.length, 2);
 });
+
+test('hasSupportTasks: tarefa antiga ou subtarefa da agrupadora contam; agrupadora vazia não', async () => {
+  const { hasSupportTasks, filterSupportItems } = await import('../src/shared/taskFilter.js');
+  const items = [
+    { key: 'BI-1', isEpic: true, existing: [] },
+    { key: 'BI-2', isEpic: true, existing: [{ key: 'Q-1', cat: 'CAT-105', status: 'Concluído' }] },
+    { key: 'BI-3', isEpic: true, existing: [{ key: 'Q-2', group: true, subtasks: [] }] },
+    { key: 'BI-4', isEpic: true, existing: [{ key: 'Q-3', group: true, subtasks: [{ key: 'Q-4' }] }] },
+    { key: 'SIJUD-1', isEpic: false, existing: [] },
+  ];
+  assert.deepEqual(items.map(hasSupportTasks), [false, true, false, true, false]);
+  assert.deepEqual(filterSupportItems(items, { onlyWithout: true }).map((i) => i.key), ['BI-1', 'BI-3']);
+  assert.equal(filterSupportItems(items).length, 5);
+});

@@ -2,6 +2,7 @@
 // mantém os rascunhos (subtarefas com CAT, tamanho e atividades) e cria, pelo assistente, a agrupadora do épico, as subtarefas e
 // os apontamentos. Texto vindo do Jira ou dos rascunhos entra sempre por textContent/value.
 import { parseDuration, formatDuration } from '/lib/time.js';
+import { filterSupportItems } from '/lib/taskFilter.js';
 import {
   PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT, DRAFT_LIMITS, DRAFT_CAT_GONE, DRAFT_SIZE_GONE,
   subtaskCount, shortageMessage, proposeSubtasks, proposeFromDraft, flattenDraft, describeBlock, keepEditedPicks,
@@ -108,16 +109,21 @@ function taskLabel(t) {
 const selectable = (i) => i.isEpic;
 
 // Árvore: o épico na linha de cima e, abaixo, as tarefas de apoio antigas, a agrupadora e as subtarefas dela.
+// "Só sem tarefas de apoio": filtra na tela o que já veio do servidor (sem nova busca no Jira).
+const shownItems = () => filterSupportItems(state.items, { onlyWithout: $('onlyWithout').checked });
+
 function renderItems() {
   const tbody = $('items');
-  $('count').textContent = `${state.items.length} ${state.items.length === 1 ? 'item' : 'itens'}`;
-  if (!state.items.length) {
-    tbody.replaceChildren(el('tr', {}, el('td', { colSpan: 6, class: 'muted' }, 'Nenhum item atribuído a você.')));
+  const shown = shownItems();
+  const plural = (n) => `${n} ${n === 1 ? 'item' : 'itens'}`;
+  $('count').textContent = shown.length === state.items.length ? plural(state.items.length) : `${shown.length} de ${plural(state.items.length)}`;
+  if (!shown.length) {
+    tbody.replaceChildren(el('tr', {}, el('td', { colSpan: 6, class: 'muted' }, state.items.length ? 'Todos os épicos já têm tarefa de apoio vinculada.' : 'Nenhum item atribuído a você.')));
     updateButtons();
     return;
   }
   const rows = [];
-  for (const i of state.items) {
+  for (const i of shown) {
     const box = el('input', { type: 'radio', name: 'epicPick', checked: state.selected === i.key, disabled: !selectable(i) || state.busy, 'aria-label': `Escolher ${i.key}` });
     box.title = i.isEpic ? '' : 'Só épicos recebem tarefas de apoio';
     box.addEventListener('change', () => { state.selected = box.checked ? i.key : null; updateButtons(); });
@@ -170,12 +176,12 @@ function renderResult(key) {
 }
 
 function updateButtons() {
-  if (state.selected && !state.items.some((i) => i.key === state.selected && selectable(i))) state.selected = null;
+  if (state.selected && !shownItems().some((i) => i.key === state.selected && selectable(i))) state.selected = null;
   $('btnCreate').disabled = !state.selected || state.busy;
   $('btnCreate').textContent = state.selected ? `Criar tarefa de apoio em ${state.selected}` : 'Criar tarefa de apoio';
   $('btnRefresh').disabled = state.busy;
-  const epicCount = state.items.filter((i) => i.isEpic).length;
-  $('btnToggleAll').textContent = epicCount && state.collapsed.size >= epicCount ? 'Expandir tudo' : 'Recolher tudo';
+  const epics = shownItems().filter((i) => i.isEpic);
+  $('btnToggleAll').textContent = epics.length && epics.every((i) => state.collapsed.has(i.key)) ? 'Expandir tudo' : 'Recolher tudo';
 }
 
 async function load() {
@@ -1005,11 +1011,17 @@ async function init() {
   $('user').textContent = config.email ?? '';
 
   $('onlyEpics').addEventListener('change', load);
+  // Preferência do navegador (só conveniência): lembra o filtro entre visitas.
+  try { $('onlyWithout').checked = localStorage.getItem('apoio.onlyWithout') === '1'; } catch { /* sem armazenamento */ }
+  $('onlyWithout').addEventListener('change', () => {
+    try { localStorage.setItem('apoio.onlyWithout', $('onlyWithout').checked ? '1' : '0'); } catch { /* sem armazenamento */ }
+    renderItems();
+  });
   $('btnRefresh').addEventListener('click', () => { state.results.clear(); load(); });
   $('btnToggleAll').addEventListener('click', () => {
-    const epics = state.items.filter((i) => i.isEpic).map((i) => i.key);
-    if (state.collapsed.size < epics.length) epics.forEach((k) => state.collapsed.add(k));
-    else state.collapsed.clear();
+    const epics = shownItems().filter((i) => i.isEpic).map((i) => i.key);
+    if (!epics.every((k) => state.collapsed.has(k))) epics.forEach((k) => state.collapsed.add(k));
+    else epics.forEach((k) => state.collapsed.delete(k));
     renderItems();
   });
   $('btnCreate').addEventListener('click', openWizard);
