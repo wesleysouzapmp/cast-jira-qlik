@@ -25,6 +25,7 @@ export const GROUP_LIMITS = {
   activities: 60,
   title: 255,
   description: 2000,
+  notes: 1000, // descrição livre do assistente (gera as atividades e abre a descrição da agrupadora)
   comment: 1000,
   entryMax: 480,
 };
@@ -101,8 +102,26 @@ const numbered = (acts) => acts.map((a, i) => `${i + 1}. ${activityLine(a)}`).jo
 export function subtaskDescription(acts) {
   return cut(numbered(acts), GROUP_LIMITS.description);
 }
-export function groupDescription(acts) {
-  return cut(`${GROUP_INTRO}\n${numbered(acts)}`, GROUP_LIMITS.description);
+// notes: descrição livre escrita no assistente; vem antes da lista de atividades.
+export function groupDescription(acts, notes = '') {
+  const head = String(notes ?? '').trim();
+  return cut(`${head ? `${head}\n\n` : ''}${GROUP_INTRO}\n${numbered(acts)}`, GROUP_LIMITS.description);
+}
+
+// Descrição livre → atividades, sem IA: uma por linha (marcadores "-", "*", "1." e "1)" saem);
+// texto de uma linha só é quebrado em frases. Linha que começa com uma ação da lista já vem com
+// ela (e o texto sem o verbo); senão a ação fica vazia para escolher. actions: nomes das ações.
+const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+export function activitiesFromText(text, actions) {
+  let lines = String(text ?? '').split(/\r?\n/).map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+  if (lines.length === 1) lines = lines[0].split(/(?<=[.;])\s+/).map((l) => l.trim()).filter(Boolean);
+  const byLength = [...actions].sort((a, b) => b.length - a.length);
+  return lines.slice(0, GROUP_LIMITS.activities).map((line) => {
+    const clean = line.replace(/[.;]+$/, '').trim();
+    const action = byLength.find((a) => fold(clean).startsWith(`${fold(a)} `)) ?? '';
+    const body = action ? clean.slice(action.length).trim() : clean;
+    return { action, text: cut(body, GROUP_LIMITS.activityMax) };
+  });
 }
 
 // Proposta das subtarefas. activities: [{ action, text, phase }].

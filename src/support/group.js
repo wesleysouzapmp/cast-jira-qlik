@@ -54,6 +54,10 @@ export function parseGroupInput(body, catalog, { requireWorklogs = false } = {})
     group = { summary };
   } else throw new RangeError('Agrupadora inválida: informe { key } (usar) ou { summary } (criar).');
 
+  // notes: descrição livre do assistente (opcional); vai para a descrição da agrupadora criada agora.
+  if (body.notes !== undefined && body.notes !== null && typeof body.notes !== 'string') throw new RangeError('Descrição inválida.');
+  const notes = (body.notes ?? '').trim();
+  if (notes.length > GROUP_LIMITS.notes) throw new RangeError(`Descrição com até ${GROUP_LIMITS.notes} caracteres.`);
   const list = body.activities;
   if (!Array.isArray(list) || !list.length || list.length > GROUP_LIMITS.activities) throw new RangeError(`Descreva de 1 a ${GROUP_LIMITS.activities} atividades.`);
   const activities = list.map((a, n) => validateActivity(a, `Atividade ${n + 1}`));
@@ -126,7 +130,7 @@ export function parseGroupInput(body, catalog, { requireWorklogs = false } = {})
     }
   } else if (logHours && requireWorklogs) throw new RangeError('Monte as datas dos apontamentos antes de confirmar.');
 
-  return { epicKey: body.epicKey, group, activities, totalMinutes: total, subtasks, mode, ...(mode === 'percent' ? { percents: body.percents } : {}), startDate, startTime, dailyLimit, logHours, worklogs };
+  return { epicKey: body.epicKey, group, notes, activities, totalMinutes: total, subtasks, mode, ...(mode === 'percent' ? { percents: body.percents } : {}), startDate, startTime, dailyLimit, logHours, worklogs };
 }
 
 // Épico do usuário (em aberto) e a situação da agrupadora dele.
@@ -264,7 +268,7 @@ async function createNow(ctx, input) {
   if (input.group.key) group = { status: 'existing', key: st.group.key, url: st.group.url };
   else {
     try {
-      group = await supportService.createGroup(prep, epic, { summary: input.group.summary, description: groupDescription(input.activities) });
+      group = await supportService.createGroup(prep, epic, { summary: input.group.summary, description: groupDescription(input.activities, input.notes) });
     } catch (err) {
       group = { status: 'error', error: err?.message || 'Erro ao criar a agrupadora.' };
     }

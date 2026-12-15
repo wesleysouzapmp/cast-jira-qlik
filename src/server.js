@@ -6,7 +6,7 @@ import { JiraError } from './support/service.js';
 import { validateDraft, validateTask } from './support/templates.js';
 import { parseGroupInput, groupStatus, previewGroup, createGroupFlow } from './support/group.js';
 import { ACTIONS } from './support/actions.js';
-import { PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT } from './shared/groupPlan.js';
+import { PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT, activitiesFromText } from './shared/groupPlan.js';
 import { createTemplateRepo, SYSTEM_TEMPLATE_ID } from './db/templates.js';
 import { epicSpaceFor } from './db/userData.js';
 import { runQuick } from './support/quick.js';
@@ -184,6 +184,24 @@ function registerSupportRoutes(app, { audit, catalog, templates, users, db, auto
 
   // Wizard da tarefa agrupadora (Parte 3). Ações e fases: lista fixa, só leitura.
   app.get('/api/support/actions', local(() => ({ actions: ACTIONS, phases: PHASES, defaultPercent: DEFAULT_PERCENT, limits: GROUP_LIMITS, groupTitle: GROUP_TITLE })));
+
+  // Passo 2: descrição livre → atividades para revisar. Com a chave Anthropic do usuário, o Claude
+  // propõe; sem ela (ou se a IA falhar), uma atividade por linha. Nada é gravado.
+  app.post('/api/support/activities/suggest', handle(async (req, ctx) => {
+    const text = req.body?.description;
+    if (typeof text !== 'string' || !text.trim()) throw new BadRequest('Escreva a descrição do que será feito.');
+    if (text.trim().length > GROUP_LIMITS.notes) throw new BadRequest(`Descrição com até ${GROUP_LIMITS.notes} caracteres.`);
+    const names = ACTIONS.map((a) => a.action);
+    const byLines = () => activitiesFromText(text, names);
+    if (!ctx.ai?.enabled) return { source: 'linhas', activities: byLines() };
+    try {
+      const activities = await ctx.ai.suggestActivities(text.trim(), names, { max: GROUP_LIMITS.activities, minLen: GROUP_LIMITS.activityMin, maxLen: GROUP_LIMITS.activityMax });
+      return { source: 'ia', activities };
+    } catch (err) {
+      if (!(err instanceof AiError)) throw err;
+      return { source: 'linhas', activities: byLines(), warning: `${err.message} Usei uma atividade por linha.` };
+    }
+  }));
 
   // Passo 1: situação da agrupadora do épico (nova, existente ou mais de uma).
   app.get('/api/support/group', handle((req, ctx) => {

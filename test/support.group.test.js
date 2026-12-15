@@ -476,3 +476,14 @@ test('concluir: agrupadora ilegível não derruba a prévia e aparece com a chav
   assert.equal(g.status, 'error');
   assert.match(g.error, /QSENSE-50/);
 });
+
+test('descrição livre: vai para a agrupadora criada, antes das atividades; validada no tamanho', async () => {
+  const q = quickSetup();
+  await createGroupFlow(q.ctx, parse({ notes: '  Ajuste do painel de vendas pedido pela diretoria.  ', worklogs: wls() }, { requireWorklogs: true }));
+  const [g] = issuePosts(q.jira).map((c) => c.body.fields);
+  const texts = g.description.content.map((p) => p.content?.[0]?.text).filter(Boolean);
+  assert.deepEqual(texts.slice(0, 3), ['Ajuste do painel de vendas pedido pela diretoria.', 'As atividades realizadas foram:', '1. Analisar a parte 1 do painel de vendas']);
+  assert.equal(parse({}).notes, '');
+  assert.throws(() => parse({ notes: 'x'.repeat(1001) }), /até 1000/);
+  assert.throws(() => parse({ notes: 7 }), /Descrição inválida/);
+});

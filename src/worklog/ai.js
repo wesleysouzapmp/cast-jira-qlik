@@ -74,5 +74,56 @@ export function createAiCommenter({ apiKey, client } = {}) {
     return out.map((c) => c.slice(0, MAX_LEN));
   }
 
-  return { enabled, generate };
+  // Tarefa de apoio: descrição livre → atividades [{ action, text }] na ordem de execução, cada uma
+  // com uma ação de `actions` (nomes). Envia só a descrição e a lista de ações. A tela revisa tudo.
+  async function suggestActivities(description, actions, { max = 60, minLen = 10, maxLen = 300 } = {}) {
+    if (!api) throw new AiError('IA não configurada: cadastre sua chave Anthropic em Minha conta.');
+    const schema = {
+      type: 'object',
+      properties: {
+        activities: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { action: { type: 'string', enum: actions }, text: { type: 'string' } },
+            required: ['action', 'text'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['activities'],
+      additionalProperties: false,
+    };
+    const system = 'Você organiza o trabalho de uma equipe de BI/Qlik Sense de um tribunal em atividades de uma tarefa de apoio. '
+      + 'A partir da descrição do usuário, liste as atividades na ordem em que serão feitas. '
+      + 'Cada atividade tem uma ação da lista permitida e um texto que completa a frase depois do verbo, sem repeti-lo '
+      + `(ação "Analisar", texto "o script SQL e o documento de negócio"), em português do Brasil, de ${minLen} a ${maxLen} caracteres. `
+      + `Use só o que está na descrição, sem inventar sistemas, nomes ou etapas; no máximo ${max} atividades.`;
+    let res;
+    try {
+      res = await api.beta.messages.create({
+        model: MODEL,
+        max_tokens: 8000,
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default',
+        output_config: { effort: 'low', format: { type: 'json_schema', schema } },
+        system,
+        messages: [{ role: 'user', content: `Descrição do que será feito:\n${description}` }],
+      });
+    } catch (err) {
+      throw new AiError(`Falha ao chamar a IA: ${err?.message ?? err}`);
+    }
+    if (res.stop_reason === 'refusal') throw new AiError('A IA recusou gerar as atividades.');
+    if (res.stop_reason === 'max_tokens') throw new AiError('A resposta da IA ficou longa demais. Resuma a descrição.');
+    let parsed;
+    try { parsed = JSON.parse(res.content?.find((b) => b.type === 'text')?.text); } catch { throw new AiError('A IA devolveu uma resposta inválida.'); }
+    const out = (parsed?.activities ?? [])
+      .map((a) => ({ action: actions.includes(a?.action) ? a.action : '', text: String(a?.text ?? '').trim().replace(/\s+/g, ' ').slice(0, maxLen) }))
+      .filter((a) => a.text)
+      .slice(0, max);
+    if (!out.length) throw new AiError('A IA não devolveu nenhuma atividade.');
+    return out;
+  }
+
+  return { enabled, generate, suggestActivities };
 }

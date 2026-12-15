@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { makeTestApp } from './helpers/app.js';
 
-async function start({ responses = [{ status: 200, ok: true, ms: 1, data: {} }], tokenConfigured = true, supportService, worklogService, holidayProvider } = {}) {
+async function start({ responses = [{ status: 200, ok: true, ms: 1, data: {} }], tokenConfigured = true, supportService, worklogService, holidayProvider, ai } = {}) {
   const calls = [];
   const client = {
     async call(req) {
@@ -11,7 +11,7 @@ async function start({ responses = [{ status: 200, ok: true, ms: 1, data: {} }],
       return responses[Math.min(calls.length - 1, responses.length - 1)];
     },
   };
-  const services = tokenConfigured ? { client, supportService, worklogService } : { missing: true };
+  const services = tokenConfigured ? { client, supportService, worklogService, ...(ai ? { ai } : {}) } : { missing: true };
   const t = await makeTestApp({ services, holidayProvider });
   const get = (path, opts = {}) => fetch(t.base + path, { ...opts, headers: { cookie: t.cookie, ...(opts.headers ?? {}) } });
   const post = (path, body, headers = {}) => t.json('POST', path, body, headers);
@@ -463,4 +463,27 @@ test('token inválido (tokenStatus invalid) ainda atende, mas /api/config mostra
   const t = await makeTestApp({ services: { client: { async call() { return { status: 200, ok: true, ms: 1, data: {} }; } }, secrets: { tokenStatus: 'invalid' } } });
   assert.equal((await (await t.json('GET', '/api/config')).json()).tokenConfigured, false);
   assert.equal((await t.json('POST', '/api/call', { endpointId: 'myself' })).status, 200);
+});
+
+test('support: descrição vira atividades (IA, sem IA e IA com falha)', async () => {
+  const { AiError } = await import('../src/worklog/ai.js');
+  const text = 'Analisar o script atual\nDesenvolver o novo painel';
+  const lines = await start();
+  let res = await lines.post('/api/support/activities/suggest', { description: text });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { source: 'linhas', activities: [{ action: 'Analisar', text: 'o script atual' }, { action: 'Desenvolver', text: 'o novo painel' }] });
+  assert.equal((await lines.post('/api/support/activities/suggest', { description: '  ' })).status, 400);
+  assert.equal((await lines.post('/api/support/activities/suggest', { description: 'x'.repeat(1001) })).status, 400);
+
+  const seen = [];
+  const ia = await start({ ai: { enabled: true, async suggestActivities(d, names) { seen.push([d, names.length]); return [{ action: 'Mapear', text: 'as fontes de dados' }]; } } });
+  res = await ia.post('/api/support/activities/suggest', { description: ` ${text} ` });
+  assert.deepEqual(await res.json(), { source: 'ia', activities: [{ action: 'Mapear', text: 'as fontes de dados' }] });
+  assert.equal(seen[0][0], text);
+
+  const broken = await start({ ai: { enabled: true, async suggestActivities() { throw new AiError('Falha ao chamar a IA: 529.'); } } });
+  const out = await (await broken.post('/api/support/activities/suggest', { description: text })).json();
+  assert.equal(out.source, 'linhas');
+  assert.equal(out.activities.length, 2);
+  assert.match(out.warning, /529.*uma atividade por linha/);
 });

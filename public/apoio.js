@@ -235,7 +235,8 @@ const totalMin = () => parseDuration(wz.totalText);
 
 function newWizard(epicKey) {
   return {
-    epicKey, step: 0, status: null, epic: null, groupSummary: GROUP_TITLE,
+    // notes: descrição livre do passo 2 (gera as atividades e abre a descrição da agrupadora nova).
+    epicKey, step: 0, status: null, epic: null, groupSummary: GROUP_TITLE, notes: '', notesInfo: null,
     // activities[k].origin: subtarefa do rascunho carregado de onde veio a linha (null = linha nova).
     // draft: subtarefas do rascunho carregado ([{ cat, size }]) ou null.
     activities: [{ action: '', text: '', origin: null }], draft: null, totalText: '', blocks: null, subs: [], picks: [],
@@ -483,8 +484,47 @@ function stepActivities() {
     redraw();
   });
   const loaded = wz.draft ? [el('p', { class: 'help' }, `Rascunho com ${plural(wz.draft.length, 'subtarefa', 'subtarefas')}: se as horas derem a mesma quantidade, o agrupamento do rascunho é mantido; senão cada subtarefa herda o CAT e o tamanho da subtarefa do rascunho de onde vem a sua 1ª atividade.`)] : [];
-  return [el('p', { class: 'help' }, 'Cada linha vira uma linha da descrição: a ação com a atividade, por exemplo “Analisar o script SQL e o documento de negócio”. A ação define a fase (Análise, Execução, Testes ou Produção).'),
+  return [...notesBox(redraw), el('p', { class: 'help' }, 'Cada linha vira uma linha da descrição: a ação com a atividade, por exemplo “Analisar o script SQL e o documento de negócio”. A ação define a fase (Análise, Execução, Testes ou Produção).'),
     ...loaded, ...activityRows(wz.activities, redraw), el('div', { class: 'tk-tools' }, add, el('span', { class: 'spacer' }), pick, loadBtn), ...draftSaveTools()];
+}
+
+// Descrição livre: "Gerar atividades" pede ao servidor as linhas (pela IA com a chave de Minha conta,
+// ou uma por linha sem ela) e substitui a lista para revisar. Na agrupadora criada agora, o texto
+// também abre a descrição no Jira.
+function notesBox(redraw) {
+  const count = el('span', { class: 'muted' }, `${wz.notes.length}/${GROUP_LIMITS.notes}`);
+  const area = textInput(wz.notes, { tag: 'textarea', rows: 4, maxLength: GROUP_LIMITS.notes, 'aria-label': 'Descrição do que será feito',
+    placeholder: 'Ex.: Analisar o script de carga atual e o documento de negócio. Ajustar o painel de vendas com os novos filtros. Testar com o gestor e publicar.' },
+  (v) => { wz.notes = v; count.textContent = `${v.length}/${GROUP_LIMITS.notes}`; gen.disabled = wz.busy || !v.trim(); });
+  const gen = el('button', { type: 'button', disabled: wz.busy || !wz.notes.trim() }, 'Gerar atividades');
+  gen.addEventListener('click', async () => {
+    if (wz.activities.some((a) => a.text.trim()) && !confirm('Gerar atividades substitui as atividades atuais. Continuar?')) return;
+    wz.busy = true; gen.disabled = true; gen.textContent = 'Gerando…';
+    showError('', 'wzError');
+    try {
+      const r = await api('/api/support/activities/suggest', { description: wz.notes });
+      if (!r.activities.length) throw new Error('Nenhuma atividade encontrada na descrição.');
+      wz.activities = r.activities.map((a) => ({ action: a.action, text: a.text, origin: null }));
+      wz.draft = null; wz.templateId = null; wz.subsKey = null; wz.subs = []; wz.picks = [];
+      wz.notesInfo = { source: r.source, warning: r.warning ?? null, blank: r.activities.filter((a) => !a.action).length };
+    } catch (e) {
+      showError(`Não foi possível gerar as atividades: ${e.message}`, 'wzError');
+    } finally {
+      wz.busy = false;
+      redraw();
+    }
+  });
+  const info = wz.notesInfo;
+  const where = wz.status?.status === 'existing'
+    ? `A agrupadora ${wz.status.key} já existe: a descrição serve só para gerar as atividades.`
+    : 'Também vai para a descrição da agrupadora, antes da lista de atividades.';
+  return [
+    field('Descrição do que será feito', area, 'wide'),
+    el('div', { class: 'tk-tools' }, gen, count, el('span', { class: 'muted' }, where)),
+    info ? el('p', { class: info.warning ? 'bad' : 'help' },
+      info.warning ?? (info.source === 'ia' ? 'Atividades sugeridas pela IA a partir da descrição: revise antes de continuar.' : 'Uma atividade por linha da descrição (sem chave Anthropic em Minha conta): revise antes de continuar.'),
+      info.blank ? ` ${plural(info.blank, 'linha está', 'linhas estão')} sem ação: escolha na lista.` : '') : null,
+  ];
 }
 
 // "Salvar como rascunho" (passos 2 e 4). No passo 4 grava as subtarefas propostas (CAT, tamanho e
@@ -690,6 +730,7 @@ function requestBody({ withGrid = true } = {}) {
   return {
     epicKey: wz.epicKey,
     group: wz.status.status === 'existing' ? { key: wz.status.key } : { summary: wz.groupSummary.trim() },
+    ...(wz.notes.trim() && wz.status.status !== 'existing' ? { notes: wz.notes.trim() } : {}),
     activities: wz.activities.map((a) => ({ action: a.action, text: a.text.trim() })),
     totalMinutes: totalMin(),
     subtasks: wz.subs.map((s, i) => ({ activities: s.activities, cat: s.cat, size: s.size, summary: s.summary.trim(), description: s.description.trim(), minutes: mins[i], ...(wz.logHours && wz.complete[i] ? { complete: true } : {}) })),

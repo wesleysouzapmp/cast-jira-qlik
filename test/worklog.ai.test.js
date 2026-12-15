@@ -76,3 +76,20 @@ test('resposta cortada por max_tokens vira AiError claro', async () => {
   const ai = createAiCommenter({ client: fakeClient({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"comments":[' }] }) });
   await assert.rejects(ai.generate(entries, ctx), (e) => e instanceof AiError && /longa|limite/.test(e.message));
 });
+
+test('suggestActivities: manda só a descrição e as ações (enum) e limpa a resposta', async () => {
+  const acts = (activities) => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ activities }) }] });
+  const client = fakeClient(acts([
+    { action: 'Analisar', text: '  o script   SQL do painel ' },
+    { action: 'Voar', text: 'ação fora da lista vira vazia' },
+    { action: 'Testar', text: '' },
+  ]));
+  const ai = createAiCommenter({ client });
+  const out = await ai.suggestActivities('Analisar o script e ajustar o painel', ['Analisar', 'Testar'], { max: 60, maxLen: 300 });
+  assert.deepEqual(out, [{ action: 'Analisar', text: 'o script SQL do painel' }, { action: '', text: 'ação fora da lista vira vazia' }]);
+  const p = client.calls[0];
+  assert.deepEqual(p.output_config.format.schema.properties.activities.items.properties.action.enum, ['Analisar', 'Testar']);
+  assert.match(p.messages[0].content, /Analisar o script e ajustar o painel/);
+  await assert.rejects(createAiCommenter({ client: fakeClient(acts([])) }).suggestActivities('x', ['Analisar']), AiError);
+  await assert.rejects(createAiCommenter({}).suggestActivities('x', ['Analisar']), /não configurada/);
+});

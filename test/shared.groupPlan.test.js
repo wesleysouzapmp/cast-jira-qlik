@@ -361,3 +361,25 @@ test('horas por dia: dois apontamentos novos no mesmo horário também são choq
   const r = dayReport({ worklogs: [{ sub: 0, date: '2026-12-01', start: '08:00', minutes: 120 }, { sub: 1, date: '2026-12-01', start: '09:00', minutes: 60 }] });
   assert.deepEqual(r.clashes, [{ index: 1, label: 'apontamento 1', start: '08:00' }]);
 });
+
+test('activitiesFromText: uma por linha, ação reconhecida no começo, marcadores fora', async () => {
+  const { activitiesFromText } = await import('../src/shared/groupPlan.js');
+  const names = ['Analisar', 'Desenvolver', 'Fazer engenharia reversa', 'Testar'];
+  const text = '- analisar o script SQL do painel\n2) Fazer engenharia reversa do app antigo.\n\n* revisar o layout com o gestor\nTESTAR as cargas;';
+  assert.deepEqual(activitiesFromText(text, names), [
+    { action: 'Analisar', text: 'o script SQL do painel' },
+    { action: 'Fazer engenharia reversa', text: 'do app antigo' },
+    { action: '', text: 'revisar o layout com o gestor' },
+    { action: 'Testar', text: 'as cargas' },
+  ]);
+  // Um parágrafo só vira uma atividade por frase.
+  assert.deepEqual(activitiesFromText('Analisar a base atual. Desenvolver o novo painel.', names).map((a) => a.action), ['Analisar', 'Desenvolver']);
+  assert.deepEqual(activitiesFromText('   ', names), []);
+});
+
+test('groupDescription: descrição livre antes da lista de atividades', async () => {
+  const { groupDescription, GROUP_INTRO } = await import('../src/shared/groupPlan.js');
+  const acts = [{ action: 'Analisar', text: 'o script' }];
+  assert.equal(groupDescription(acts, '  Ajuste do painel X.  '), `Ajuste do painel X.\n\n${GROUP_INTRO}\n1. Analisar o script`);
+  assert.equal(groupDescription(acts), `${GROUP_INTRO}\n1. Analisar o script`);
+});
