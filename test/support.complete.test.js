@@ -34,7 +34,8 @@ function setup(opts = {}) {
 test('validação: épico e lista de chaves', () => {
   assert.deepEqual(parseCompleteInput({ epicKey: 'BI-1', keys: ['QSENSE-60', 'QSENSE-60'] }), { epicKey: 'BI-1', keys: ['QSENSE-60'] });
   assert.throws(() => parseCompleteInput({ epicKey: 'x', keys: [] }), /épico/);
-  assert.throws(() => parseCompleteInput({ epicKey: 'BI-1', keys: [] }), /Escolha/);
+  assert.deepEqual(parseCompleteInput({ epicKey: 'BI-1', keys: [] }), { epicKey: 'BI-1', keys: [] });
+  assert.throws(() => parseCompleteInput({ epicKey: 'BI-1' }), /Escolha/);
   assert.throws(() => parseCompleteInput({ epicKey: 'BI-1', keys: ['nada'] }), /inválid/);
 });
 
@@ -100,4 +101,20 @@ test('concluir: agrupadora já sem subtarefa aberta é concluída mesmo sem esco
   const r = await runComplete(q.ctx, { epicKey: 'BI-1', keys: ['QSENSE-1'] });
   assert.equal(status(q, 'QSENSE-50'), 'Concluído');
   assert.ok(r.transitions.some((t) => t.key === 'QSENSE-50' && t.status === 'moved'));
+});
+
+test('concluir só a agrupadora: subtarefas já concluídas, sem escolher tarefa', async () => {
+  const q = setup();
+  q.jira.issues.get('QSENSE-60').fields.status = { name: 'Concluído' };
+  q.jira.issues.get('QSENSE-61').fields.status = { name: 'Concluído' };
+  const r = await runComplete(q.ctx, { epicKey: 'BI-1', keys: [] });
+  assert.deepEqual(r.transitions.map((t) => [t.key, t.status, t.group]), [['QSENSE-50', 'moved', true]]);
+  assert.equal(status(q, 'QSENSE-50'), 'Concluído');
+  assert.equal(status(q, 'QSENSE-1'), 'Aberto');
+});
+
+test('concluir sem tarefa escolhida e sem agrupadora para fechar = erro', async () => {
+  const q = setup();
+  await assert.rejects(runComplete(q.ctx, { epicKey: 'BI-1', keys: [] }), /Nada a concluir/);
+  assert.ok(!q.jira.calls.some((c) => c.method === 'POST' && /transitions/.test(c.path)));
 });

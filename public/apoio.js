@@ -292,7 +292,7 @@ function renderComplete() {
       el('span', { class: 'muted' }, `(${t.status}; ${where})`), t.mine ? null : el('span', { class: 'bad' }, ' de outra pessoa')));
   };
   const parts = [];
-  if (!open.length) parts.push(el('p', { class: 'muted' }, 'Todas as tarefas de apoio deste épico já estão concluídas.'));
+  if (!open.length) parts.push(el('p', { class: 'muted' }, closing.length ? 'As subtarefas já estão concluídas; falta só a agrupadora.' : 'Todas as tarefas de apoio deste épico já estão concluídas.'));
   else {
     const all = el('button', { type: 'button', class: 'link', disabled: cp.busy }, cp.picked.size === open.length ? 'Desmarcar todas' : 'Marcar todas');
     all.addEventListener('click', () => { if (cp.picked.size === open.length) cp.picked.clear(); else open.forEach((t) => cp.picked.add(t.key)); renderComplete(); });
@@ -303,13 +303,13 @@ function renderComplete() {
   if (doneList.length) parts.push(el('p', { class: 'muted' }, `Já concluídas: ${doneList.map((t) => t.key).join(', ')}.`));
   for (const g of cp.tree.groups) {
     if (g.done) parts.push(el('p', { class: 'muted' }, `Agrupadora ${g.key}: já concluída.`));
-    else if (closing.includes(g)) parts.push(el('p', { class: 'ok' }, `Agrupadora ${g.key}: vai para Concluído junto (nenhuma subtarefa fica aberta).`));
+    else if (closing.includes(g)) parts.push(el('p', { class: 'ok' }, `Agrupadora ${g.key}: vai para Concluído${cp.picked.size ? ' junto' : ''} (nenhuma subtarefa fica aberta).`));
     else parts.push(el('p', { class: 'muted' }, `Agrupadora ${g.key}: continua aberta (sobram subtarefas abertas).`));
   }
   parts.push(el('p', { class: 'muted' }, `O épico ${cp.epicKey} não muda.`));
   body.replaceChildren(...parts);
   const total = cp.picked.size + closing.length;
-  go.disabled = cp.busy || !cp.picked.size;
+  go.disabled = cp.busy || !total;
   go.textContent = cp.busy ? 'Concluindo…' : total ? `Concluir ${total} ${total === 1 ? 'tarefa' : 'tarefas'}` : 'Concluir';
 }
 

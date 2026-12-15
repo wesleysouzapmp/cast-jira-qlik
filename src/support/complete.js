@@ -13,7 +13,8 @@ export function parseCompleteInput(body) {
   const epicKey = body?.epicKey;
   if (typeof epicKey !== 'string' || !KEY_RE.test(epicKey)) throw new RangeError('Chave do épico inválida.');
   const keys = body?.keys;
-  if (!Array.isArray(keys) || !keys.length) throw new RangeError('Escolha ao menos uma tarefa para concluir.');
+  // Lista vazia vale: conclui só a agrupadora cujas subtarefas já estão todas concluídas.
+  if (!Array.isArray(keys)) throw new RangeError('Escolha as tarefas para concluir.');
   if (keys.length > MAX_KEYS) throw new RangeError(`Escolha até ${MAX_KEYS} tarefas.`);
   if (keys.some((k) => typeof k !== 'string' || !KEY_RE.test(k))) throw new RangeError('Chave de tarefa inválida.');
   return { epicKey, keys: [...new Set(keys)] };
@@ -57,9 +58,14 @@ async function completeNow(ctx, { epicKey, keys }) {
   const byKey = new Map(tree.tasks.map((t) => [t.key, t]));
   const outside = keys.filter((k) => !byKey.has(k));
   if (outside.length) throw new ScopeError(`${outside.join(', ')} não ${outside.length === 1 ? 'é tarefa' : 'são tarefas'} de apoio de ${epicKey}.`);
-  const transitions = await ctx.worklogService.completeIssues(keys.filter((k) => !byKey.get(k).done));
+  const todo = keys.filter((k) => !byKey.get(k).done);
+  const openGroups = tree.groups.filter((g) => !g.done);
+  if (!todo.length && !openGroups.some((g) => g.subtasks.every((k) => byKey.get(k)?.done))) {
+    throw new ScopeError('Nada a concluir: escolha ao menos uma tarefa aberta.');
+  }
+  const transitions = await ctx.worklogService.completeIssues(todo);
   const ended = new Set(transitions.filter((t) => t.status === 'moved' || (t.status === 'unchanged' && isDone(t.from))).map((t) => t.key));
-  const closable = tree.groups.filter((g) => !g.done && g.subtasks.every((k) => byKey.get(k)?.done || ended.has(k)));
+  const closable = openGroups.filter((g) => g.subtasks.every((k) => byKey.get(k)?.done || ended.has(k)));
   for (const t of await ctx.worklogService.completeIssues(closable.map((g) => g.key))) transitions.push({ ...t, group: true });
   return { transitions };
 }
