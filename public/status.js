@@ -99,7 +99,7 @@ function render() {
     const options = statusesOf(n).filter((s) => s.name !== n.status);
     const pick = el('select', { disabled: !own || !options.length, 'aria-label': `Mudar status de ${n.key}` },
       el('option', { value: '' }, options.length ? 'Mudar para…' : '—'), ...options.map((s) => el('option', { value: s.name }, s.name)));
-    pick.addEventListener('change', () => { if (pick.value) openPreview([n.key], pick.value); pick.value = ''; });
+    pick.addEventListener('change', () => { if (pick.value) openPreview(expand([n.key]), pick.value); pick.value = ''; });
     const cls = n.level >= 1 ? 'tree-root' : 'tree-child';
     const why = own ? '' : n.editable ? 'Concluído ou fora dos filtros (aparece por causa dos itens abaixo)' : 'Item de outra pessoa (só contexto)';
     rows.push(el('tr', { class: `${cls}${own ? '' : ' dim'}`, title: why },
@@ -130,11 +130,23 @@ function resultCell(key) {
 }
 
 // Barra dos marcados: status de destino = os status dos tipos marcados (com quantos itens têm cada um).
+// Com "Incluir os filhos abertos": os itens escolhidos mais os filhos e netos abertos que podem mudar.
+function expand(keys) {
+  if (!$('withChildren').checked) return [...keys];
+  const nodes = byKey();
+  const out = new Set(keys);
+  const add = (n) => n.children.forEach((c) => { if (c.editable && !isDone(c)) out.add(c.key); add(c); });
+  for (const k of keys) if (nodes.get(k)) add(nodes.get(k));
+  return [...out];
+}
+
 function renderBatch() {
   const nodes = byKey();
   for (const k of [...state.picked]) if (!nodes.get(k)?.editable) state.picked.delete(k);
-  const picked = [...state.picked].map((k) => nodes.get(k));
-  $('picked').textContent = picked.length ? `${picked.length} ${picked.length === 1 ? 'item marcado' : 'itens marcados'}` : 'Nenhum item marcado.';
+  const marked = state.picked.size;
+  const picked = expand([...state.picked]).map((k) => nodes.get(k)).filter(Boolean);
+  const extra = picked.length - marked;
+  $('picked').textContent = marked ? `${marked} ${marked === 1 ? 'item marcado' : 'itens marcados'}${extra ? ` (+${extra} ${extra === 1 ? 'filho aberto' : 'filhos abertos'})` : ''}` : 'Nenhum item marcado.';
   const count = new Map();
   for (const n of picked) for (const s of statusesOf(n)) count.set(s.name, (count.get(s.name) ?? 0) + 1);
   const sel = $('batchTarget');
@@ -209,7 +221,7 @@ function renderDialog() {
   const items = ch.preview.items;
   const todo = items.filter((i) => !i.error && !i.same);
   body.replaceChildren(
-    el('p', {}, 'Caminho previsto de cada item. Onde o app ainda não conhece o fluxo, ele descobre os passos ao mudar (só avança; nunca volta para um status anterior). O item pai não muda junto.'),
+    el('p', {}, 'Caminho previsto de cada item. Onde o app ainda não conhece o fluxo, ele descobre os passos ao mudar (só avança; nunca volta para um status anterior). Os filhos mudam antes do pai; o pai só leva os filhos quando "Incluir os filhos abertos" está marcado.'),
     el('ul', {}, ...items.map((i) => el('li', {}, ...label(i.key),
       i.error ? el('span', { class: 'bad' }, `não muda — ${i.error}`)
         : i.same ? el('span', { class: 'muted' }, `já está em "${ch.target}"`)
@@ -247,12 +259,14 @@ async function init() {
     const saved = JSON.parse(localStorage.getItem(PREFS) ?? '{}');
     state.filters = { project: saved.project ?? '', type: saved.type ?? '', status: saved.status ?? '' };
     $('includeDone').checked = saved.includeDone === true;
+    $('withChildren').checked = saved.withChildren === true;
   } catch { /* sem armazenamento */ }
-  const save = () => { try { localStorage.setItem(PREFS, JSON.stringify({ ...state.filters, includeDone: $('includeDone').checked })); } catch { /* sem armazenamento */ } };
+  const save = () => { try { localStorage.setItem(PREFS, JSON.stringify({ ...state.filters, includeDone: $('includeDone').checked, withChildren: $('withChildren').checked })); } catch { /* sem armazenamento */ } };
   for (const [id, f] of [['fProject', 'project'], ['fType', 'type'], ['fStatus', 'status']]) {
     $(id).addEventListener('change', () => { state.filters[f] = $(id).value; save(); render(); });
   }
   $('includeDone').addEventListener('change', () => { save(); render(); });
+  $('withChildren').addEventListener('change', () => { save(); renderBatch(); });
   $('btnRefresh').addEventListener('click', () => { state.results.clear(); load(); });
   $('btnToggleAll').addEventListener('click', () => {
     const roots = state.items.filter((n) => n.children.length).map((n) => n.key);
@@ -266,7 +280,7 @@ async function init() {
     render();
   });
   $('batchTarget').addEventListener('change', () => { $('btnBatch').disabled = !$('batchTarget').value || !state.picked.size; });
-  $('btnBatch').addEventListener('click', () => openPreview([...state.picked], $('batchTarget').value));
+  $('btnBatch').addEventListener('click', () => openPreview(expand([...state.picked]), $('batchTarget').value));
   $('chCancel').addEventListener('click', () => $('changeDialog').close());
   $('chGo').addEventListener('click', confirmChange);
   $('changeDialog').addEventListener('cancel', (ev) => { if (ch?.busy) ev.preventDefault(); });

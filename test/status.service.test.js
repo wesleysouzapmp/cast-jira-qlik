@@ -161,3 +161,18 @@ test('validação do pedido', () => {
   assert.throws(() => parseStatusInput({ keys: ['x'], target: 'X' }), /inválida/);
   assert.throws(() => parseStatusInput({ keys: ['AB-1'], target: '' }), /destino/);
 });
+
+test('mudar: filhos antes do pai (subtarefa, tarefa, épico), qualquer que seja a ordem pedida', async () => {
+  const q = setup([
+    issue('BI-5', 'epic', 'Priorizado'),
+    issue('QSENSE-50', 'task', 'Em Execução', { parent: 'BI-5' }),
+    issue('QSENSE-51', 'sub', 'Aberto', { parent: 'QSENSE-50' }),
+  ]);
+  const r = await q.svc.change({ keys: ['BI-5', 'QSENSE-50', 'QSENSE-51'], target: 'Concluído' });
+  assert.deepEqual(r.results.map((x) => [x.key, x.status]), [['QSENSE-51', 'moved'], ['QSENSE-50', 'moved'], ['BI-5', 'moved']]);
+  const posts = q.jira.calls.filter((c) => c.method === 'POST' && /transitions/.test(c.path)).map((c) => c.path.split('/')[5]);
+  assert.equal(posts[0], 'QSENSE-51');
+  assert.equal(posts.at(-1), 'BI-5');
+  const p = await q.svc.preview({ keys: ['BI-5', 'QSENSE-51'], target: 'Aberto' });
+  assert.deepEqual(p.items.map((x) => x.key), ['QSENSE-51', 'BI-5']);
+});

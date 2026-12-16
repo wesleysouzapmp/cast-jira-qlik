@@ -118,7 +118,7 @@ export function createStatusService({ client, baseUrl, workflow, now = () => Dat
     return { items: roots, statuses, truncated };
   }
 
-  // Relê os itens pedidos e confere: atribuídos ao usuário ou abaixo (pai ou avô) de um item dele, e
+  // Relê os itens pedidos (devolvidos dos filhos para o pai) e confere: atribuídos ao usuário ou abaixo (pai ou avô) de um item dele, e
   // com o status de destino no fluxo do tipo.
   async function check(keys, target) {
     const acc = await me();
@@ -145,7 +145,9 @@ export function createStatusService({ client, baseUrl, workflow, now = () => Dat
       if (list && !tgt) { out.push({ key, error: `"${target}" não existe no fluxo de ${n.type}.` }); continue; }
       out.push({ key, node: n, targetCat: tgt?.category ?? '' });
     }
-    return out;
+    // Filhos antes do pai (subtarefa, tarefa, épico): o fluxo pode exigir os filhos concluídos.
+    const level = (r) => found.get(r.key)?.fields?.issuetype?.hierarchyLevel ?? 0;
+    return out.map((r, i) => ({ r, i })).sort((a, b) => level(a.r) - level(b.r) || a.i - b.i).map((x) => x.r);
   }
 
   // Prévia: [{ key, summary, from, path (status depois do atual) | null, same?, error? }]. Nada muda.
