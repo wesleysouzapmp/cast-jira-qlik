@@ -10,7 +10,6 @@ const MAX_PAGES = 10;
 const BATCH = 100;
 const STATUS_TTL_MS = 10 * 60 * 1000;
 const FIELDS = ['summary', 'issuetype', 'status', 'project', 'parent', 'assignee'];
-const JQL_OPEN = 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC';
 const JQL_ALL = 'assignee = currentUser() ORDER BY updated DESC';
 
 const keyNum = (k) => Number(String(k).split('-').pop()) || 0;
@@ -65,28 +64,49 @@ export function createStatusService({ client, baseUrl, workflow, now = () => Dat
     return types;
   }
 
-  // Árvore: { items: [nó com children], statuses: { 'PROJ:typeId': [{ name, category }] }, truncated }.
-  // Pai (e avô) que não está atribuído ao usuário entra como contexto (mine: false).
-  async function tree({ includeDone = false } = {}) {
+  // Busca paginada (até MAX_PAGES páginas). Devolve { issues, truncated }.
+  async function searchAll(jql, what) {
     const issues = [];
     let nextPageToken;
-    let truncated = false;
     for (let page = 0; ; page++) {
-      if (page === MAX_PAGES) { truncated = true; break; }
-      const data = await call({ method: 'POST', path: '/rest/api/3/search/jql', body: { jql: includeDone ? JQL_ALL : JQL_OPEN, maxResults: PAGE_SIZE, fields: FIELDS, ...(nextPageToken ? { nextPageToken } : {}) } }, 'Busca dos itens atribuídos');
+      if (page === MAX_PAGES) return { issues, truncated: true };
+      const data = await call({ method: 'POST', path: '/rest/api/3/search/jql', body: { jql, maxResults: PAGE_SIZE, fields: FIELDS, ...(nextPageToken ? { nextPageToken } : {}) } }, what);
       issues.push(...(data.issues ?? []));
-      if (!data.nextPageToken || data.isLast === true) break;
+      if (!data.nextPageToken || data.isLast === true) return { issues, truncated: false };
       nextPageToken = data.nextPageToken;
     }
-    const nodes = new Map(issues.map((i) => [i.key, node(i, true)]));
+  }
+
+  // Árvore: { items: [nó com children], statuses: { 'PROJ:typeId': [{ name, category }] }, truncated }.
+  // Base: tudo o que está atribuído ao usuário, em qualquer status. Entram também os filhos e netos
+  // desses itens (qualquer status e responsável: épico concluído com tarefa concluída e subtarefa
+  // aberta aparece inteiro) e o pai/avô como contexto. editable: atribuído ao usuário ou abaixo de um
+  // item dele; mine: atribuído a ele. A tela esconde o que está concluído quando pedido.
+  async function tree() {
+    const acc = await me();
+    const base = await searchAll(JQL_ALL, 'Busca dos itens atribuídos');
+    let truncated = base.truncated;
+    const nodes = new Map(base.issues.map((i) => [i.key, node(i, i.fields?.assignee?.accountId === acc)]));
+    let frontier = [...nodes.values()].filter((n) => n.level >= 0).map((n) => n.key);
+    for (let depth = 0; depth < 2 && frontier.length; depth++) {
+      const found = [];
+      for (const part of chunk(frontier, 50)) {
+        const r = await searchAll(`parent in (${part.join(', ')}) ORDER BY key ASC`, 'Busca dos itens filhos');
+        truncated ||= r.truncated;
+        for (const i of r.issues) if (!nodes.has(i.key)) { const n = node(i, i.fields?.assignee?.accountId === acc); nodes.set(i.key, n); found.push(n); }
+      }
+      frontier = found.filter((n) => n.level >= 0).map((n) => n.key);
+    }
     for (let level = 0; level < 2; level++) {
-      const missing = [...nodes.values()].map((n) => n.parent).filter((k) => k && !nodes.has(k));
+      const missing = [...new Set([...nodes.values()].map((n) => n.parent).filter((k) => k && !nodes.has(k)))];
       if (!missing.length) break;
-      for (const [k, i] of await bulk(missing)) nodes.set(k, node(i, false));
+      for (const [k, i] of await bulk(missing)) nodes.set(k, node(i, i.fields?.assignee?.accountId === acc));
     }
     const roots = [];
     for (const n of nodes.values()) n.children = [];
     for (const n of nodes.values()) (n.parent && nodes.has(n.parent) ? nodes.get(n.parent).children : roots).push(n);
+    const mark = (list, under) => list.forEach((n) => { n.editable = n.mine || under; mark(n.children, n.editable); });
+    mark(roots, false);
     const sortDeep = (list) => { list.sort(byKey); list.forEach((n) => sortDeep(n.children)); };
     sortDeep(roots);
     const statuses = {};
@@ -98,16 +118,27 @@ export function createStatusService({ client, baseUrl, workflow, now = () => Dat
     return { items: roots, statuses, truncated };
   }
 
-  // Relê os itens pedidos e confere: atribuídos ao usuário e com o status de destino no fluxo do tipo.
+  // Relê os itens pedidos e confere: atribuídos ao usuário ou abaixo (pai ou avô) de um item dele, e
+  // com o status de destino no fluxo do tipo.
   async function check(keys, target) {
     const acc = await me();
     const found = await bulk(keys);
+    const up = new Map(found);
+    for (let level = 0; level < 2; level++) {
+      const missing = [...new Set([...up.values()].map((i) => i.fields?.parent?.key).filter((k) => k && !up.has(k)))];
+      if (!missing.length) break;
+      for (const [k, i] of await bulk(missing)) up.set(k, i);
+    }
+    const allowed = (i) => {
+      for (let x = i, n = 0; x && n < 3; x = up.get(x.fields?.parent?.key), n++) if (x.fields?.assignee?.accountId === acc) return true;
+      return false;
+    };
     const out = [];
     for (const key of keys) {
       const i = found.get(key);
       if (!i) { out.push({ key, error: 'Item não encontrado ou sem permissão.' }); continue; }
       const n = node(i, i.fields?.assignee?.accountId === acc);
-      if (!n.mine) { out.push({ key, error: 'Item não está atribuído a você.' }); continue; }
+      if (!allowed(i)) { out.push({ key, error: 'Item não está atribuído a você nem abaixo de um item seu.' }); continue; }
       let list = null;
       try { list = (await projectStatuses(n.project)).get(n.typeId) ?? null; } catch { list = null; }
       const tgt = list?.find((s) => s.name === target);

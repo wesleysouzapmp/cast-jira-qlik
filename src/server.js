@@ -121,7 +121,7 @@ function registerStatusRoutes(app, { audit }) {
   const parse = (body) => {
     try { return parseStatusInput(body); } catch (err) { if (err instanceof RangeError) throw new BadRequest(err.message); throw err; }
   };
-  app.get('/api/status/tree', handle((req, ctx) => ctx.statusService.tree({ includeDone: req.query.includeDone === '1' })));
+  app.get('/api/status/tree', handle((req, ctx) => ctx.statusService.tree()));
   app.post('/api/status/preview', handle((req, ctx) => ctx.statusService.preview(parse(req.body))));
   app.post('/api/status/change', handle(async (req, ctx) => {
     const input = parse(req.body);

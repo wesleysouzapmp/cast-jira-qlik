@@ -17,8 +17,8 @@ const audits = (db) => db.prepare('SELECT action, detail FROM audit ORDER BY id'
 test('status: árvore, prévia e mudança com auditoria', async () => {
   const s = services();
   const t = await makeTestApp({ services: s.ctx });
-  assert.equal((await t.json('GET', '/api/status/tree?includeDone=1')).status, 200);
-  assert.deepEqual(s.seen[0], ['tree', { includeDone: true }]);
+  assert.equal((await t.json('GET', '/api/status/tree')).status, 200);
+  assert.equal(s.seen[0][0], 'tree');
   assert.equal((await t.json('POST', '/api/status/preview', { keys: [], target: 'Concluído' })).status, 400);
   const pv = await t.json('POST', '/api/status/preview', { keys: ['QSENSE-1'], target: 'Concluído' });
   assert.equal(pv.status, 200);

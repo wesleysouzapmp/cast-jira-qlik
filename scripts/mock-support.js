@@ -110,6 +110,10 @@ function adminDataset(me) {
       epic('BI-3100', 'Painel com tarefa agrupadora (simulado)', 'Em Execução'),
       group('QSENSE-6000', 'BI-3100'),
       subtask('QSENSE-6001', 'QSENSE-6000', 'Analisar - as fontes do painel', 'G'),
+      // Mudar status: épico e tarefa concluídos com subtarefa aberta de outra pessoa.
+      epic('BI-2985', 'Épico concluído com subtarefa aberta (simulado)', 'Concluído'),
+      { ...group('QSENSE-4186', 'BI-2985'), fields: { ...group('QSENSE-4186', 'BI-2985').fields, status: { name: 'Concluído' } } },
+      assigned({ ...subtask('QSENSE-4190', 'QSENSE-4186', 'Revisar - carga final', 'M'), fields: { ...subtask('QSENSE-4190', 'QSENSE-4186', 'Revisar - carga final', 'M').fields, status: { name: 'Aguardando Execução' } } }, 'mock-colega', 0),
       { key: 'BI-3000', fields: { summary: 'História de exemplo', issuetype: { name: 'História', hierarchyLevel: 0 }, status: { name: 'Aberto' }, project: { key: 'BI' } } },
       task('QSENSE-4085', 'BI-2931', 'analise', 'Aberto', 'P'),
       task('QSENSE-4086', 'BI-2931', 'implementacao', 'Aberto'),
@@ -204,6 +208,7 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
         else if (jql.startsWith('parent in (')) {
           const keys = jql.match(/parent in \(([^)]*)\)/)[1].split(',').map((s) => s.trim());
           found = [...issues.values()].filter((i) => keys.includes(i.fields.parent?.key));
+          if (body.fields?.includes('parent')) return ok({ issues: found.map(view), isLast: true });
         } else if (jql.startsWith('project = QSENSE')) {
           const keys = jql.match(/parent in \(([^)]*)\)/)[1].split(',').map((s) => s.trim());
           found = [...issues.values()].filter((i) => keys.includes(i.fields.parent?.key));

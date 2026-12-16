@@ -37,11 +37,15 @@ const walk = (list, fn, depth = 0) => list.forEach((n) => { fn(n, depth); walk(n
 const allNodes = () => { const out = []; walk(state.items, (n) => out.push(n)); return out; };
 const byKey = () => new Map(allNodes().map((n) => [n.key, n]));
 const statusesOf = (n) => state.statuses[`${n.project}:${n.typeId}`] ?? [];
-const matches = (n) => n.mine
+const isDone = (n) => n.category === 'done' || /^(conclu|cancel)/i.test(n.status);
+// Combina: pode mudar (seu ou abaixo de um item seu), aparece pelo filtro de concluídas e pelos filtros.
+const matches = (n) => n.editable
+  && ($('includeDone').checked || !isDone(n))
   && (!state.filters.project || n.project === state.filters.project)
   && (!state.filters.type || n.type === state.filters.type)
   && (!state.filters.status || n.status === state.filters.status);
-// Visível: o item combina com os filtros ou tem descendente que combina (aí aparece como contexto).
+// Visível: o item combina com os filtros ou tem descendente que combina (aí aparece como contexto:
+// épico concluído com subtarefa aberta aparece inteiro, em cinza nos níveis concluídos).
 function visibleSet() {
   const out = new Set();
   const visit = (n) => {
@@ -61,7 +65,7 @@ function fillFilter(id, values, current) {
 }
 
 function renderFilters() {
-  const mine = allNodes().filter((n) => n.mine);
+  const mine = allNodes().filter((n) => n.editable);
   const uniq = (f) => [...new Set(mine.map(f).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   fillFilter('fProject', uniq((n) => n.project), state.filters.project);
   fillFilter('fType', uniq((n) => n.type), state.filters.type);
@@ -91,18 +95,19 @@ function render() {
       el('option', { value: '' }, options.length ? 'Mudar para…' : '—'), ...options.map((s) => el('option', { value: s.name }, s.name)));
     pick.addEventListener('change', () => { if (pick.value) openPreview([n.key], pick.value); pick.value = ''; });
     const cls = n.level >= 1 ? 'tree-root' : 'tree-child';
-    rows.push(el('tr', { class: `${cls}${own ? '' : ' dim'}`, title: own ? '' : 'Item de outra pessoa (só contexto)' },
+    const why = own ? '' : n.editable ? 'Concluído ou fora dos filtros (aparece por causa dos itens abaixo)' : 'Item de outra pessoa (só contexto)';
+    rows.push(el('tr', { class: `${cls}${own ? '' : ' dim'}`, title: why },
       el('td', {}, box),
       el('td', { class: 'nowrap' }, el('span', { class: `indent depth-${Math.min(depth, 4)}` }), toggle, link(n.key, n.url)),
       el('td', {}, n.type),
       el('td', {}, n.status),
-      el('td', { class: 'wrap', title: n.summary }, n.summary),
+      el('td', { class: 'wrap', title: n.summary }, n.summary, n.editable && !n.mine ? el('span', { class: 'muted' }, ' · de outra pessoa') : null),
       el('td', {}, pick),
       el('td', { class: 'wrap' }, ...resultCell(n.key))));
     if (open) n.children.forEach((c) => add(c, depth + 1));
   };
   state.items.forEach((n) => add(n, 0));
-  const total = allNodes().filter((n) => n.mine).length;
+  const total = allNodes().filter((n) => n.editable).length;
   $('count').textContent = shown === total ? `${total} ${total === 1 ? 'item' : 'itens'}` : `${shown} de ${total} itens`;
   tbody.replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colSpan: 7, class: 'muted' }, total ? 'Nenhum item com os filtros escolhidos.' : 'Nenhum item atribuído a você.'))]));
   const roots = state.items.filter((n) => visible.has(n.key) && n.children.length);
@@ -121,7 +126,7 @@ function resultCell(key) {
 // Barra dos marcados: status de destino = os status dos tipos marcados (com quantos itens têm cada um).
 function renderBatch() {
   const nodes = byKey();
-  for (const k of [...state.picked]) if (!nodes.get(k)?.mine) state.picked.delete(k);
+  for (const k of [...state.picked]) if (!nodes.get(k)?.editable) state.picked.delete(k);
   const picked = [...state.picked].map((k) => nodes.get(k));
   $('picked').textContent = picked.length ? `${picked.length} ${picked.length === 1 ? 'item marcado' : 'itens marcados'}` : 'Nenhum item marcado.';
   const count = new Map();
@@ -139,7 +144,7 @@ function renderBatch() {
 async function load() {
   showError('');
   try {
-    const r = await api(`/api/status/tree?includeDone=${$('includeDone').checked ? 1 : 0}`);
+    const r = await api('/api/status/tree');
     state.items = r.items;
     state.statuses = r.statuses;
     $('truncatedNote').hidden = !r.truncated;
@@ -240,7 +245,7 @@ async function init() {
   for (const [id, f] of [['fProject', 'project'], ['fType', 'type'], ['fStatus', 'status']]) {
     $(id).addEventListener('change', () => { state.filters[f] = $(id).value; save(); render(); });
   }
-  $('includeDone').addEventListener('change', () => { save(); load(); });
+  $('includeDone').addEventListener('change', () => { save(); render(); });
   $('btnRefresh').addEventListener('click', () => { state.results.clear(); load(); });
   $('btnToggleAll').addEventListener('click', () => {
     const roots = state.items.filter((n) => n.children.length).map((n) => n.key);

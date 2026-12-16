@@ -30,8 +30,9 @@ function fakeJira(list, { required = [], failTo = [] } = {}) {
       let m;
       if (path === '/rest/api/3/myself') return ok({ accountId: ME });
       if (path === '/rest/api/3/search/jql') {
-        const open = body.jql.includes('statusCategory != Done');
-        return ok({ issues: [...issues.values()].filter((i) => i.fields.assignee?.accountId === ME && (!open || i.fields.status.statusCategory.key !== 'done')), isLast: true });
+        const parents = body.jql.match(/^parent in \(([^)]*)\)/)?.[1].split(',').map((x) => x.trim());
+        if (parents) return ok({ issues: [...issues.values()].filter((i) => parents.includes(i.fields.parent?.key)), isLast: true });
+        return ok({ issues: [...issues.values()].filter((i) => i.fields.assignee?.accountId === ME), isLast: true });
       }
       if (path === '/rest/api/3/issue/bulkfetch') return ok({ issues: body.issueIdsOrKeys.map((k) => issues.get(k)).filter(Boolean) });
       if ((m = path.match(/^\/rest\/api\/3\/project\/([^/]+)\/statuses$/))) {
@@ -82,16 +83,29 @@ test('passo: direto > caminho conhecido > ordem conhecida > categoria; nunca vol
   assert.equal(pickStep({ ...base, visited: new Set(['Aberto', 'Aguardando Execução']), options: [opts[0]] }), null);
 });
 
-test('árvore: épico → tarefa → subtarefa; pai de outra pessoa entra como contexto; concluídas só com includeDone', async () => {
+test('árvore: épico → tarefa → subtarefa, em qualquer status; pai de outra pessoa entra como contexto', async () => {
   const q = setup();
   const t = await q.svc.tree();
-  assert.deepEqual(t.items.map((n) => [n.key, n.mine]), [['BI-1', false], ['BI-2', true]]);
-  assert.deepEqual(t.items[0].children.map((n) => n.key), ['QSENSE-10']);
+  assert.deepEqual(t.items.map((n) => [n.key, n.mine, n.editable]), [['BI-1', false, false], ['BI-2', true, true]]);
+  assert.deepEqual(t.items[0].children.map((n) => [n.key, n.editable]), [['QSENSE-10', true]]);
   assert.deepEqual(t.items[0].children[0].children.map((n) => [n.key, n.type, n.status]), [['QSENSE-11', 'Subtarefa', 'Aberto']]);
-  assert.equal(t.items[1].children.length, 0);
+  assert.deepEqual(t.items[1].children.map((n) => [n.key, n.status]), [['QSENSE-20', 'Concluído']]);
   assert.ok(t.statuses['QSENSE:10002'].some((s) => s.name === 'Em Homologação'));
-  const all = await q.svc.tree({ includeDone: true });
-  assert.deepEqual(all.items[1].children.map((n) => n.key), ['QSENSE-20']);
+});
+
+test('árvore: épico e tarefa concluídos trazem a subtarefa aberta de outra pessoa, que pode mudar', async () => {
+  const q = setup([
+    issue('BI-2985', 'epic', 'Concluído'),
+    issue('QSENSE-4186', 'task', 'Concluído', { parent: 'BI-2985', assignee: 'outra' }),
+    issue('QSENSE-4190', 'sub', 'Aguardando Execução', { parent: 'QSENSE-4186', assignee: 'outra' }),
+    issue('QSENSE-4191', 'sub', 'Aberto', { parent: 'QSENSE-4186', assignee: null }),
+  ]);
+  const t = await q.svc.tree();
+  const task = t.items[0].children[0];
+  assert.deepEqual([t.items[0].key, task.key, task.editable], ['BI-2985', 'QSENSE-4186', true]);
+  assert.deepEqual(task.children.map((n) => [n.key, n.status, n.mine, n.editable]), [['QSENSE-4190', 'Aguardando Execução', false, true], ['QSENSE-4191', 'Aberto', false, true]]);
+  const r = await q.svc.change({ keys: ['QSENSE-4190'], target: 'Concluído' });
+  assert.deepEqual(r.results.map((x) => [x.key, x.status, x.path]), [['QSENSE-4190', 'moved', ['Em Execução', 'Concluído']]]);
 });
 
 test('mudar: passa pelos status intermediários e aprende o caminho para a próxima prévia', async () => {
@@ -112,7 +126,7 @@ test('mudar vários: subtarefa direto, épico pelo caminho; item de outra pessoa
   assert.deepEqual(r.results.map((x) => [x.key, x.status, x.path ?? x.error]), [
     ['QSENSE-11', 'moved', ['Concluído']],
     ['BI-2', 'moved', ['Em Execução', 'Concluído']],
-    ['BI-1', 'error', 'Item não está atribuído a você.'],
+    ['BI-1', 'error', 'Item não está atribuído a você nem abaixo de um item seu.'],
   ]);
   assert.equal(statusOf(q, 'BI-1'), 'Aberto');
   const bad = await q.svc.preview({ keys: ['QSENSE-11'], target: 'Em Homologação' });
