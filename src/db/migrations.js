@@ -269,6 +269,16 @@ export const MIGRATIONS = [
       set.run(newCat, newSize, r.template_id, r.position);
     }
   },
+  // Tela "Mudar status": mapa das transições já vistas no Jira, por projeto e tipo de item (o Jira
+  // só mostra as transições do status atual sem permissão de administrador). Comum a todos.
+  `CREATE TABLE workflow_edges (
+    project     TEXT NOT NULL,
+    type_id     TEXT NOT NULL,
+    from_status TEXT NOT NULL,
+    to_status   TEXT NOT NULL,
+    seen_at     INTEGER NOT NULL,
+    PRIMARY KEY (project, type_id, from_status, to_status)
+  );`,
 ];
 
 // Título de um item de modelo antigo → texto da atividade: sem {EPICO} e sem separador sobrando.

@@ -7,6 +7,7 @@ import { validateDraft, validateTask } from './support/templates.js';
 import { parseGroupInput, groupStatus, previewGroup, createGroupFlow } from './support/group.js';
 import { ACTIONS } from './support/actions.js';
 import { parseCompleteInput, previewComplete, runComplete } from './support/complete.js';
+import { parseStatusInput } from './status/service.js';
 import { PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT, activitiesFromText } from './shared/groupPlan.js';
 import { createTemplateRepo, SYSTEM_TEMPLATE_ID } from './db/templates.js';
 import { epicSpaceFor } from './db/userData.js';
@@ -111,6 +112,27 @@ function makeGuard({ jira = true } = {}) {
       res.status(500).json({ error: 'Erro interno no servidor do app.' });
     }
   };
+}
+
+// Tela "Mudar status": árvore dos itens atribuídos, prévia do caminho (sem gravar) e a mudança,
+// na fila única do usuário, com auditoria status.change.
+function registerStatusRoutes(app, { audit }) {
+  const handle = makeGuard();
+  const parse = (body) => {
+    try { return parseStatusInput(body); } catch (err) { if (err instanceof RangeError) throw new BadRequest(err.message); throw err; }
+  };
+  app.get('/api/status/tree', handle((req, ctx) => ctx.statusService.tree({ includeDone: req.query.includeDone === '1' })));
+  app.post('/api/status/preview', handle((req, ctx) => ctx.statusService.preview(parse(req.body))));
+  app.post('/api/status/change', handle(async (req, ctx) => {
+    const input = parse(req.body);
+    const out = await ctx.supportService.exclusive(() => ctx.statusService.change(input));
+    auditWeb(audit, req, 'status.change', {
+      target: input.target, keys: input.keys,
+      moved: out.results.filter((r) => r.status === 'moved').map((r) => ({ key: r.key, from: r.from, path: r.path })),
+      errors: out.results.filter((r) => r.status === 'error').map((r) => r.key),
+    });
+    return out;
+  }));
 }
 
 // Rotas das "Tarefas de apoio" e dos rascunhos (antigos modelos).
@@ -746,6 +768,7 @@ export function createApp({
 
   registerSupportRoutes(app, { audit, catalog, templates, users, db, autoRunner });
   registerWorklogRoutes(app, { audit, catalog, users });
+  registerStatusRoutes(app, { audit });
   if (autoRunner) registerAutoRoutes(app, { autoRunner, audit });
   if (holidayProvider) {
     app.get('/api/holidays', async (req, res) => {

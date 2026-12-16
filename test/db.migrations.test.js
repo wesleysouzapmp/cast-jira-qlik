@@ -9,7 +9,7 @@ import { MIGRATIONS } from '../src/db/migrations.js';
 const TABELAS = [
   'users', 'user_secrets', 'sessions', 'invites', 'rules', 'rule_done', 'rule_log',
   'user_settings', 'favorites', 'oauth_clients', 'oauth_codes', 'oauth_tokens', 'audit',
-  'ust_catalog', 'ust_catalog_meta', 'schema_version',
+  'ust_catalog', 'ust_catalog_meta', 'workflow_edges', 'schema_version',
 ];
 
 test('openDb(): cria todas as tabelas e índices', () => {
@@ -244,7 +244,7 @@ test('migração 9: subtarefas convertidas dos itens antigos recebem o CAT e o t
   db.prepare("UPDATE support_draft_activities SET activity = 'outra atividade qualquer' WHERE template_id = 't2'").run();
   db.prepare("UPDATE support_draft_subtasks SET cat = 'CAT-105' WHERE template_id = 't1' AND position = 1").run(); // já preenchido: fica
   migrate(db);
-  assert.equal(db.prepare('SELECT version FROM schema_version').get().version, 9);
+  assert.equal(db.prepare('SELECT version FROM schema_version').get().version, all.length); // roda a 9 e as seguintes
   const subs = (id) => db.prepare('SELECT position, cat, size FROM support_draft_subtasks WHERE template_id = ? ORDER BY position').all(id).map((r) => ({ ...r }));
   assert.deepEqual(subs('padrao'), [{ position: 0, cat: 'CAT-105', size: 'M' }, { position: 1, cat: 'CAT-166', size: 'P' }]);
   assert.deepEqual(subs('t1'), [{ position: 0, cat: 'CAT-105', size: 'G' }, { position: 1, cat: 'CAT-105', size: null }]);

@@ -14,9 +14,13 @@ import { createWorklogService } from './worklog/service.js';
 import { createAiCommenter } from './worklog/ai.js';
 import { favoritesFor, autoStoreFor } from './db/userData.js';
 import { createSubtaskRepo } from './db/templates.js';
+import { createStatusService } from './status/service.js';
+import { createWorkflowRepo } from './db/workflow.js';
 
 export function createContextFactory({ db, users, baseUrl, holidays, makeClient = createJiraClient, makeAi = createAiCommenter }) {
   const cache = new Map();
+  // Mapa das transições do Jira (tela Mudar status): o fluxo é o mesmo para todos os usuários.
+  const workflow = createWorkflowRepo(db);
 
   function invalidate(userId) { cache.delete(userId); }
 
@@ -45,6 +49,7 @@ export function createContextFactory({ db, users, baseUrl, holidays, makeClient 
     const worklogService = createWorklogService({ client, baseUrl, supportService, ai, holidays });
     const ctx = {
       client, supportService, worklogService, ai,
+      statusService: createStatusService({ client, baseUrl, workflow }),
       favorites: favoritesFor(db, userId),
       autoStore: autoStoreFor(db, userId),
       secrets: { jiraEmail: s.jiraEmail, tokenStatus: s.tokenStatus, accountId: s.accountId },

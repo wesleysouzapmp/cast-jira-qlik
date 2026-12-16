@@ -165,6 +165,12 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
   const issues = new Map(list.map((i) => [i.key, { ...i, fields: { assignee: { accountId: me }, ...i.fields } }]));
   let nextWl = 100;
   const ok = (data, status = 200) => ({ status, ok: true, data });
+  // Tela Mudar status: id do tipo, categoria do status e projeto, como o Jira manda.
+  const CATS = { Aberto: 'new', Priorizado: 'new', 'Em Análise': 'new', 'Aguardando Execução': 'new', 'Em Execução': 'indeterminate', 'Em Homologação': 'indeterminate', Concluído: 'done', Cancelado: 'done' };
+  const TYPE_ID = { 1: '10000', 0: '10002', '-1': '10010' };
+  const withCat = (name) => ({ name, statusCategory: { key: CATS[name] ?? 'indeterminate' } });
+  const view = (i) => ({ ...i, fields: { ...i.fields, project: i.fields.project ?? { key: i.key.split('-')[0] },
+    issuetype: { ...i.fields.issuetype, id: TYPE_ID[i.fields.issuetype?.hierarchyLevel ?? 0] }, status: withCat(i.fields.status?.name) } });
   const seconds = (ts) => (Number(ts.match(/(\d+)h/)?.[1] ?? 0) * 60 + Number(ts.match(/(\d+)m/)?.[1] ?? 0)) * 60;
   const startedMs = (s) => Date.parse(s.replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
 
@@ -190,7 +196,10 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
           found = [...issues.values()].filter((i) => i.fields.customfield_10104 && i.fields.assignee?.accountId === acc)
             .map((i) => ({ ...i, fields: { ...i.fields, timespent: (worklogs[i.key] ?? []).reduce((s, w) => s + w.timeSpentSeconds, 0) || i.fields.timespent || 0 } }));
         } else if (jql.includes('statusCategory = Done')) found = [...issues.values()].filter((i) => done(i) && i.fields.customfield_10104);
-        else if (jql.startsWith('assignee')) found = [...issues.values()].filter((i) => i.fields.project?.key === 'BI' || i.fields.issuetype?.hierarchyLevel === 1);
+        else if (jql.startsWith('assignee') && body.fields?.includes('parent')) {
+          // Tela Mudar status: tudo atribuído ao usuário (com a hierarquia).
+          return ok({ issues: [...issues.values()].filter((i) => i.fields.assignee?.accountId === me && (!jql.includes('statusCategory != Done') || !done(i))).map(view), isLast: true });
+        } else if (jql.startsWith('assignee')) found = [...issues.values()].filter((i) => i.fields.project?.key === 'BI' || i.fields.issuetype?.hierarchyLevel === 1);
         else if (jql.includes('parent is EMPTY')) found = [...issues.values()].filter((i) => i.key.startsWith('QSENSE-') && !i.fields.parent && i.fields.customfield_10104 && !done(i));
         else if (jql.startsWith('parent in (')) {
           const keys = jql.match(/parent in \(([^)]*)\)/)[1].split(',').map((s) => s.trim());
@@ -256,7 +265,15 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
         const subtasks = [...issues.values()].filter((i) => i.fields.parent?.key === issue.key).map((i) => ({ key: i.key, fields: { status: i.fields.status } }));
         return ok({ key: issue.key, fields: { ...issue.fields, subtasks } });
       }
-      if (path === '/rest/api/3/issue/bulkfetch') return ok({ issues: body.issueIdsOrKeys.map((k) => issues.get(k)).filter(Boolean), issueErrors: [] });
+      if (path === '/rest/api/3/issue/bulkfetch') return ok({ issues: body.issueIdsOrKeys.map((k) => issues.get(k)).filter(Boolean).map((i) => (body.fields?.includes('parent') ? view(i) : i)), issueErrors: [] });
+      if ((m0 = path.match(/^\/rest\/api\/3\/project\/([^/]+)\/statuses$/))) {
+        const all = ['Aberto', 'Aguardando Execução', 'Em Execução', 'Concluído', 'Cancelado'];
+        return ok([
+          { id: '10000', name: 'Épico', statuses: ['Aberto', 'Priorizado', 'Em Execução', 'Em Homologação', 'Concluído'].map(withCat) },
+          { id: '10002', name: 'Tarefa de apoio', statuses: all.map(withCat) },
+          { id: '10010', name: 'Subtarefa', statuses: all.map(withCat) },
+        ]);
+      }
       if (path === '/rest/api/3/issue' && method === 'POST') {
         await sleep(400);
         // Épico (tipo hierarchyLevel 1 do projeto pelo id): CPOS recusa como um campo obrigatório extra.
@@ -333,7 +350,7 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
           'Aguardando Execução': ['Em Execução'],
           'Em Execução': ['Aguardando Execução', 'Concluído', 'Cancelado'],
         }[issue.fields.status?.name] ?? []);
-        const transitions = flow.map((name, n) => ({ id: String(500 + n), name, to: { name } }));
+        const transitions = flow.map((name, n) => ({ id: String(500 + n), name, to: withCat(name) }));
         if (method === 'GET') return ok({ transitions });
         const t = transitions.find((x) => x.id === body.transition?.id);
         if (!t) return { status: 400, ok: false, data: { errorMessages: ['Transição inválida (simulado)'] } };

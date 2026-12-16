@@ -610,6 +610,12 @@ table.small { display: block; max-width: 100%; overflow-x: auto; }
 .wz-steps li.on { color: var(--accent); font-weight: 500; }
 .wz-steps li.done { color: var(--muted); }
 .wz-body { display: grid; gap: 8px; min-height: 120px; }
+.status-tree .indent { display: inline-block; width: 0; }
+.status-tree .indent.depth-1 { width: 20px; }
+.status-tree .indent.depth-2 { width: 40px; }
+.status-tree .indent.depth-3 { width: 60px; }
+.status-tree .indent.depth-4 { width: 80px; }
+.status-tree select { max-width: 220px; }
 .cp-line { display: flex; flex-direction: row; align-items: baseline; gap: 8px; }
 .wz-body label.wide { display: grid; gap: 4px; }
 .wz-body input.wide-input { width: 100%; }

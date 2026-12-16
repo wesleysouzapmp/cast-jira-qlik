@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mudar status</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="painel.html" aria-label="cast-jira-qlik, início"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect class="bar" x="1" y="3" width="3" height="14" rx="1"/><rect class="bar" x="6" y="7" width="3" height="10" rx="1"/><rect class="bar on" x="11" y="10" width="3" height="7" rx="1"/><rect class="bar" x="16" y="5" width="3" height="12" rx="1"/></svg>cast-jira-qlik</a>
+    <nav class="pages" aria-label="Páginas">
+      <span class="nav-group">Rotina</span>
+      <a href="painel.html">Meus apontamentos</a>
+      <a href="apontar.html">Apontar horas</a>
+      <a href="apoio.html">Tarefas de apoio</a>
+      <a href="status.html" aria-current="page">Mudar status</a>
+      <span class="nav-group">UST</span>
+      <a href="catalogo.html">Catálogo de UST</a>
+      <a href="tamanhos.html">Tamanhos e UST</a>
+      <span class="nav-group">Integração Qlik</span>
+      <a href="index.html">API Tester</a>
+    </nav>
+    <div class="conn">
+      <span id="baseUrl" class="mono"></span>
+      <span id="user" class="muted"></span>
+      <span id="tokenBadge" class="badge">…</span>
+    </div>
+  </header>
+
+  <div id="tokenBanner" class="banner" hidden>
+    <strong>Token do Jira não configurado.</strong>
+    <a href="conta.html">Configure em Minha conta</a>.
+  </div>
+
+  <main class="page stack">
+    <section class="panel">
+      <div class="actions">
+        <h1>Mudar status</h1>
+        <span id="count" class="muted"></span>
+        <span class="spacer"></span>
+        <label class="inline">Projeto <select id="fProject"><option value="">Todos</option></select></label>
+        <label class="inline">Tipo <select id="fType"><option value="">Todos</option></select></label>
+        <label class="inline">Status <select id="fStatus"><option value="">Todos</option></select></label>
+        <label class="inline"><input type="checkbox" id="includeDone"> Mostrar concluídas</label>
+        <button id="btnToggleAll">Recolher tudo</button>
+        <button id="btnRefresh">Atualizar</button>
+      </div>
+      <div class="actions">
+        <span id="picked" class="muted">Nenhum item marcado.</span>
+        <span class="spacer"></span>
+        <label class="inline">Mudar os marcados para <select id="batchTarget" disabled><option value="">Escolha o status</option></select></label>
+        <button id="btnBatch" class="primary" disabled>Ver prévia</button>
+      </div>
+      <p class="help">Itens atribuídos a você, em árvore: épico, tarefas e subtarefas. Em cinza, o item pai de outra pessoa (só para dar contexto). Mude um item pelo seletor da linha ou marque vários e escolha o status acima. Quando o Jira exige passar por outros status antes, o app faz os passos sozinho; a prévia mostra o caminho e nada muda antes de você confirmar.</p>
+      <div id="truncatedNote" class="banner" hidden>Mostrando os primeiros 1000 itens atribuídos.</div>
+      <div id="errorBox" class="error" hidden></div>
+      <div class="grid-wrap">
+        <table class="items status-tree">
+          <thead>
+            <tr><th><input type="checkbox" id="checkAll" aria-label="Marcar todos os visíveis"></th><th>Chave</th><th>Tipo</th><th>Status</th><th>Resumo</th><th>Mudar para</th><th>Resultado</th></tr>
+          </thead>
+          <tbody id="items"><tr><td colspan="7" class="muted">Carregando…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="changeDialog" class="wide">
+    <h2 id="chTitle">Mudar status</h2>
+    <div id="chError" class="error" hidden></div>
+    <div id="chBody" class="wz-body"></div>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button id="chCancel">Cancelar</button>
+      <button id="chGo" class="primary" disabled>Confirmar</button>
+    </div>
+  </dialog>
+
+  <script src="session.js"></script>
+  <script type="module" src="status.js"></script>
+</body>
+</html>
