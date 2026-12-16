@@ -44,18 +44,24 @@ const matches = (n) => n.editable
   && (!state.filters.project || n.project === state.filters.project)
   && (!state.filters.type || n.type === state.filters.type)
   && (!state.filters.status || n.status === state.filters.status);
-// Visível: o item combina com os filtros ou tem descendente que combina (aí aparece como contexto:
-// épico concluído com subtarefa aberta aparece inteiro, em cinza nos níveis concluídos).
-function visibleSet() {
-  const out = new Set();
-  const visit = (n) => {
-    let any = matches(n);
-    for (const c of n.children) if (visit(c)) any = true;
-    if (any) out.add(n.key);
+// Filtros escolhem os itens de cima; abaixo de um item que combina, vêm todos os filhos e netos
+// (drilldown), qualquer tipo e status (os concluídos só com "Mostrar concluídas"). Item que não entra
+// mas tem descendente que entra aparece em cinza, como contexto.
+// Devolve { visible: Set, own: Set } (own = pode marcar e mudar).
+function scope() {
+  const visible = new Set();
+  const own = new Set();
+  const showDone = $('includeDone').checked;
+  const visit = (n, under) => {
+    const mine = matches(n) || (under && n.editable && (showDone || !isDone(n)));
+    if (mine) own.add(n.key);
+    let any = mine;
+    for (const c of n.children) if (visit(c, under || matches(n))) any = true;
+    if (any) visible.add(n.key);
     return any;
   };
-  state.items.forEach(visit);
-  return out;
+  state.items.forEach((n) => visit(n, false));
+  return { visible, own };
 }
 
 function fillFilter(id, values, current) {
@@ -74,13 +80,13 @@ function renderFilters() {
 
 function render() {
   renderFilters();
-  const visible = visibleSet();
+  const { visible, own: owned } = scope();
   const tbody = $('items');
   const rows = [];
   let shown = 0;
   const add = (n, depth) => {
     if (!visible.has(n.key)) return;
-    const own = matches(n);
+    const own = owned.has(n.key);
     if (own) shown++;
     const box = el('input', { type: 'checkbox', checked: state.picked.has(n.key), disabled: !own, 'aria-label': `Marcar ${n.key}` });
     box.addEventListener('change', () => { box.checked ? state.picked.add(n.key) : state.picked.delete(n.key); renderBatch(); });
@@ -137,7 +143,8 @@ function renderBatch() {
     ...[...count].map(([name, n]) => el('option', { value: name, selected: name === keep }, n === picked.length ? name : `${name} (${n} de ${picked.length})`)));
   sel.disabled = !picked.length;
   $('btnBatch').disabled = !picked.length || !sel.value;
-  const visibleOwn = allNodes().filter((n) => matches(n) && visibleSet().has(n.key));
+  const { own: owned } = scope();
+  const visibleOwn = allNodes().filter((n) => owned.has(n.key));
   $('checkAll').checked = visibleOwn.length > 0 && visibleOwn.every((n) => state.picked.has(n.key));
 }
 
@@ -254,8 +261,8 @@ async function init() {
     render();
   });
   $('checkAll').addEventListener('change', () => {
-    const visible = visibleSet();
-    for (const n of allNodes()) if (matches(n) && visible.has(n.key)) $('checkAll').checked ? state.picked.add(n.key) : state.picked.delete(n.key);
+    const { own: owned } = scope();
+    for (const n of allNodes()) if (owned.has(n.key)) $('checkAll').checked ? state.picked.add(n.key) : state.picked.delete(n.key);
     render();
   });
   $('batchTarget').addEventListener('change', () => { $('btnBatch').disabled = !$('batchTarget').value || !state.picked.size; });
