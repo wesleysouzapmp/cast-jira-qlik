@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   subtaskCount, shortageMessage, distributeActivities, majorityPhase, activityLine, defaultSubtaskTitle,
   subtaskDescription, groupDescription, proposeSubtasks, isValidPartition, moveActivity, splitByPercent,
-  hoursProblems, planCalendar, fmtHours, DEFAULT_PERCENT,
+  hoursProblems, planCalendar, fmtHours, DEFAULT_PERCENT, maxSubtasks, countProblem,
 } from '../src/shared/groupPlan.js';
 import { ACTIONS, phaseOfAction } from '../src/support/actions.js';
 
@@ -382,4 +382,29 @@ test('groupDescription: descrição livre antes da lista de atividades', async (
   const acts = [{ action: 'Analisar', text: 'o script' }];
   assert.equal(groupDescription(acts, '  Ajuste do painel X.  '), `Ajuste do painel X.\n\n${GROUP_INTRO}\n1. Analisar o script`);
   assert.equal(groupDescription(acts), `${GROUP_INTRO}\n1. Analisar o script`);
+});
+
+
+// ---------- quantidade escolhida no passo Horas ----------
+test('quantidade: mínimo pelas horas (1 a cada 7h30), máximo uma por atividade (e blocos de 15 min)', () => {
+  assert.equal(maxSubtasks(90, 3), 3); // 1h30 e 3 atividades → até 3
+  assert.equal(maxSubtasks(30, 3), 2); // 0h30 só dá 2 subtarefas de 15 min
+  assert.equal(countProblem(90, 3, 3), '');
+  assert.equal(countProblem(90, 3, 1), '');
+  assert.equal(countProblem(90, 3, 4), 'No máximo 3 subtarefas (uma por atividade, cada uma com pelo menos 15 min).');
+  assert.equal(countProblem(480, 3, 1), 'Para 8h são pelo menos 2 subtarefas (uma a cada 7h30).');
+  assert.equal(countProblem(90, 3, 1.5), 'Informe a quantidade de subtarefas.');
+});
+
+test('proposta com a quantidade escolhida: 1h30 e 3 atividades em 3 subtarefas; rascunho também', () => {
+  const acts = [
+    { action: 'Ajustar', text: 'Levantar os streams', phase: 'execucao' },
+    { action: 'Ajustar', text: 'Aplicar os acessos A', phase: 'execucao' },
+    { action: 'Ajustar', text: 'Aplicar os acessos B', phase: 'execucao' },
+  ];
+  assert.deepEqual(proposeSubtasks(acts, 90, 3).subtasks.map((s) => s.activities), [[0], [1], [2]]);
+  assert.deepEqual(proposeSubtasks(acts, 90).subtasks.map((s) => s.activities), [[0, 1, 2]]); // sem escolha: o mínimo
+  const out = proposeFromDraft(loaded(), 450, DRAFT, DRAFT_CATALOG, 5);
+  assert.deepEqual(out.subtasks.map((s) => [s.activities, s.cat]), [[[0], 'CAT-105'], [[1], 'CAT-105'], [[2], 'CAT-166'], [[3], 'CAT-166'], [[4], 'CAT-166']]);
+  assert.equal(proposeFromDraft(loaded(), 450, DRAFT, DRAFT_CATALOG, 2).exact, true); // mesma quantidade do rascunho
 });

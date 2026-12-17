@@ -51,6 +51,22 @@ export function subtaskCount(totalMin) {
   return Math.max(1, Math.ceil(totalMin / GROUP_LIMITS.subtaskMax));
 }
 
+// Quantidade escolhida no passo Horas: de subtaskCount (o mínimo pelas horas) até uma por atividade,
+// limitada a subtarefas de pelo menos 15 min.
+export function maxSubtasks(totalMin, activityCount) {
+  return Math.min(activityCount, Math.floor(totalMin / STEP));
+}
+
+// Problema da quantidade escolhida ('' = ok). A falta de atividade para o mínimo é shortageMessage.
+export function countProblem(totalMin, activityCount, count) {
+  if (!Number.isInteger(count) || count < 1) return 'Informe a quantidade de subtarefas.';
+  const min = subtaskCount(totalMin);
+  if (count < min) return `Para ${fmtHours(totalMin)} são pelo menos ${plural(min, 'subtarefa', 'subtarefas')} (uma a cada 7h30).`;
+  const max = maxSubtasks(totalMin, activityCount);
+  if (count > max) return `No máximo ${plural(max, 'subtarefa', 'subtarefas')} (uma por atividade, cada uma com pelo menos 15 min).`;
+  return '';
+}
+
 // Mensagem de falta de insumo (menos atividades que subtarefas) ou '' quando dá.
 export function shortageMessage(totalMin, activityCount) {
   const n = subtaskCount(totalMin);
@@ -126,8 +142,10 @@ export function activitiesFromText(text, actions) {
 
 // Proposta das subtarefas. activities: [{ action, text, phase }].
 // Devolve { subtasks: [{ activities: [índices], phase, summary, description }] } ou { error }.
-export function proposeSubtasks(activities, totalMin) {
-  const n = subtaskCount(totalMin);
+// count: quantidade escolhida no passo Horas (padrão: o mínimo pelas horas).
+export function proposeSubtasks(activities, totalMin, count = subtaskCount(totalMin)) {
+  const n = count;
+  if (activities.length < subtaskCount(totalMin)) return { error: shortageMessage(totalMin, activities.length) };
   const blocks = distributeActivities(activities.length, n);
   if (!blocks) return { error: shortageMessage(totalMin, activities.length) };
   return { subtasks: blocks.map((idx) => describeBlock(activities, idx)) };
@@ -162,15 +180,15 @@ function inherit(src, catalog) {
 
 // Proposta das subtarefas quando o passo 2 veio de um rascunho.
 // activities: [{ action, text, phase, origin }]; draft: subtarefas do rascunho [{ cat, size }];
-// catalog: itens do catálogo de UST [{ cat, size }]. A quantidade de subtarefas vem das horas.
+// catalog: itens do catálogo de UST [{ cat, size }]. count: quantidade escolhida (padrão: a das horas).
 // - Mesma quantidade do rascunho, com toda atividade vinda dele, em ordem, e cada subtarefa do
 //   rascunho com pelo menos 1 atividade: usa o agrupamento do rascunho (exact = true).
 // - Senão: distribuição de hoje (proposeSubtasks), e cada subtarefa herda CAT e tamanho da subtarefa
 //   do rascunho de onde veio a sua 1ª atividade (sem origem: vazio).
 // Devolve { subtasks: [{ activities, phase, summary, description, cat, size, warning }], exact } ou { error }.
-export function proposeFromDraft(activities, totalMin, draft, catalog = []) {
-  const n = subtaskCount(totalMin);
-  if (activities.length < n) return { error: shortageMessage(totalMin, activities.length) };
+export function proposeFromDraft(activities, totalMin, draft, catalog = [], count = subtaskCount(totalMin)) {
+  const n = count;
+  if (activities.length < subtaskCount(totalMin)) return { error: shortageMessage(totalMin, activities.length) };
   const origins = activities.map((a) => (Number.isInteger(a.origin) ? a.origin : null));
   let blocks = null;
   if (n === draft.length && origins.every((o) => o !== null) && origins.every((o, i) => i === 0 || o >= origins[i - 1])) {

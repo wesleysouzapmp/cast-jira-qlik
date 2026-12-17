@@ -401,6 +401,13 @@ test('I1: nova tentativa depois de falha usa a agrupadora criada (memória do pr
   assert.equal(issuePosts(q.jira).filter((c) => c.body.fields.customfield_10104.child.id === '13087').length, 1);
 });
 
+test('validação: mais subtarefas que o mínimo das horas (uma por atividade) vale; além disso, não', () => {
+  const three = [0, 1, 2].map((k) => ({ activities: [k], cat: 'CAT-105', size: 'M', summary: `Sub ${k + 1}`, description: '', minutes: [165, 165, 150][k] }));
+  assert.deepEqual(parse({ subtasks: three }).subtasks.map((s) => s.activities), [[0], [1], [2]]);
+  const four = [...three, { ...three[2], activities: [] }];
+  assert.throws(() => parse({ subtasks: four }), /No máximo 3 subtarefas/);
+});
+
 // ---------- concluir ao apontar ----------
 const WF = {
   Aberto: ['Aguardando Execução', 'Concluído'],

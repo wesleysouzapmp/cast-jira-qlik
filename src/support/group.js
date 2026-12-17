@@ -12,7 +12,7 @@
 import { ScopeError, ConflictError } from '../worklog/service.js';
 import { validateActivity, validateTask } from './templates.js';
 import {
-  GROUP_LIMITS, GROUP_CAT, PHASE_IDS, isWorkday, subtaskCount, shortageMessage, isValidPartition, majorityPhase, hoursProblems,
+  GROUP_LIMITS, GROUP_CAT, PHASE_IDS, isWorkday, subtaskCount, shortageMessage, countProblem, isValidPartition, majorityPhase, hoursProblems,
   planCalendar, groupDescription, minutesByDay, addDaysIso, fmtHours, autoPlanned, dayReport,
 } from '../shared/groupPlan.js';
 import { epicLabel } from './render.js';
@@ -69,7 +69,10 @@ export function parseGroupInput(body, catalog, { requireWorklogs = false } = {})
   if (short) throw new RangeError(short);
 
   const subs = body.subtasks;
-  if (!Array.isArray(subs) || subs.length !== n) throw new RangeError(`${fmtHours(total)} ${n === 1 ? 'exige 1 subtarefa' : `exigem ${n} subtarefas`}; envie ${n === 1 ? 'a subtarefa' : `as ${n} subtarefas`}.`);
+  // Quantidade: de n (1 a cada 7h30) até uma por atividade (escolhida no passo Horas).
+  if (!Array.isArray(subs) || subs.length < n) throw new RangeError(`${fmtHours(total)} ${n === 1 ? 'exige 1 subtarefa' : `exigem ${n} subtarefas`}; envie ${n === 1 ? 'a subtarefa' : `pelo menos ${n} subtarefas`}.`);
+  const many = countProblem(total, activities.length, subs.length);
+  if (many) throw new RangeError(many);
   const blocks = subs.map((s) => (isObj(s) && Array.isArray(s.activities) ? s.activities : null));
   if (blocks.some((b) => !b) || !isValidPartition(blocks, activities.length)) throw new RangeError('As atividades das subtarefas precisam estar em ordem, cada subtarefa com pelo menos 1 atividade.');
   const subtasks = subs.map((s, i) => {

@@ -5,7 +5,7 @@ import { parseDuration, formatDuration } from '/lib/time.js';
 import { filterSupportItems, itemStatuses } from '/lib/taskFilter.js';
 import {
   PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT, DRAFT_LIMITS, DRAFT_CAT_GONE, DRAFT_SIZE_GONE,
-  subtaskCount, shortageMessage, proposeSubtasks, proposeFromDraft, flattenDraft, describeBlock, keepEditedPicks,
+  subtaskCount, maxSubtasks, countProblem, shortageMessage, proposeSubtasks, proposeFromDraft, flattenDraft, describeBlock, keepEditedPicks,
   moveActivity, isValidPartition, splitByPercent, hoursProblems, fmtHours, activityLine,
 } from '/lib/groupPlan.js';
 
@@ -333,11 +333,15 @@ let wz = null;
 const phaseOf = (action) => state.actions.find((a) => a.action === action)?.phase ?? null;
 const withPhase = (list) => list.map((a) => ({ ...a, phase: phaseOf(a.action) }));
 const totalMin = () => parseDuration(wz.totalText);
+// Quantidade de subtarefas: a escolhida no passo Horas ou, sem escolha, uma por atividade (nunca
+// abaixo do mínimo das horas, uma a cada 7h30).
+const chosenCount = () => wz.count ?? Math.max(subtaskCount(totalMin() || 15), maxSubtasks(totalMin() || 0, wz.activities.length));
 
 function newWizard(epicKey) {
   return {
     // notes: descrição livre do passo 2 (gera as atividades e abre a descrição da agrupadora nova).
-    epicKey, step: 0, status: null, epic: null, groupSummary: GROUP_TITLE, notes: '', notesInfo: null,
+    // count: quantidade de subtarefas escolhida no passo Horas (null = uma por atividade).
+    epicKey, step: 0, status: null, epic: null, count: null, groupSummary: GROUP_TITLE, notes: '', notesInfo: null,
     // genAsk: pergunta "Como gerar as atividades?" aberta; genFrom: 'text' ou 'draft'; genDraft: id do rascunho.
     genAsk: false, genFrom: 'text', genDraft: null,
     // activities[k].origin: subtarefa do rascunho carregado de onde veio a linha (null = linha nova).
@@ -397,7 +401,7 @@ function stepProblem() {
     case 2: {
       const m = totalMin();
       if (!m || m < GROUP_LIMITS.totalMin) return 'Informe o total de horas (0h15 a 200h, em blocos de 15 min).';
-      return shortageMessage(m, wz.activities.length);
+      return shortageMessage(m, wz.activities.length) || countProblem(m, wz.activities.length, chosenCount());
     }
     case 3: {
       const k = wz.subs.findIndex((s) => !s.cat || !s.size);
@@ -463,11 +467,11 @@ function gridProblem() {
 // (keepEditedPicks).
 function ensureSubtasks() {
   const acts = withPhase(wz.activities);
-  const n = subtaskCount(totalMin());
+  const n = chosenCount();
   const key = JSON.stringify([acts.map((a) => [a.action, a.text, a.origin ?? null]), n, wz.draft]);
   if (wz.subsKey === key && wz.blocks && isValidPartition(wz.blocks, acts.length)) return;
   const old = wz.subs;
-  const prop = wz.draft ? proposeFromDraft(acts, totalMin(), wz.draft, state.catalogItems) : proposeSubtasks(acts, totalMin());
+  const prop = wz.draft ? proposeFromDraft(acts, totalMin(), wz.draft, state.catalogItems, n) : proposeSubtasks(acts, totalMin(), n);
   if (prop.error) return;
   wz.blocks = prop.subtasks.map((s) => s.activities);
   wz.exact = Boolean(prop.exact);
@@ -495,7 +499,7 @@ function renderWizard() {
   $('wzSteps').replaceChildren(...STEPS.map((s, i) => el('li', { class: i === wz.step ? 'on' : i < wz.step ? 'done' : '' }, `${i + 1}. ${s}`)));
   const view = [stepGroup, stepActivities, stepHours, stepSubtasks, stepWorklogs, stepPreview][wz.step]();
   if (wz.result) $('wzBody').replaceChildren(...resultView());
-  else $('wzBody').replaceChildren(...view);
+  else $('wzBody').replaceChildren(...view.filter((x) => x != null)); // replaceChildren(null) escreveria "null"
   refreshNav();
 }
 
@@ -581,7 +585,7 @@ function stepActivities() {
     applyDraft(t);
     redraw();
   });
-  const loaded = wz.draft ? [el('p', { class: 'help' }, `Rascunho com ${plural(wz.draft.length, 'subtarefa', 'subtarefas')}: se as horas derem a mesma quantidade, o agrupamento do rascunho é mantido; senão cada subtarefa herda o CAT e o tamanho da subtarefa do rascunho de onde vem a sua 1ª atividade.`)] : [];
+  const loaded = wz.draft ? [el('p', { class: 'help' }, `Rascunho com ${plural(wz.draft.length, 'subtarefa', 'subtarefas')}: se a quantidade de subtarefas (passo Horas) for a mesma, o agrupamento do rascunho é mantido; senão cada subtarefa herda o CAT e o tamanho da subtarefa do rascunho de onde vem a sua 1ª atividade.`)] : [];
   return [...notesBox(redraw), el('p', { class: 'help' }, 'Cada linha vira uma linha da descrição: a ação com a atividade, por exemplo “Analisar o script SQL e o documento de negócio”. A ação define a fase (Análise, Execução, Testes ou Produção).'),
     ...loaded, ...activityRows(wz.activities, redraw), el('div', { class: 'tk-tools' }, add, el('span', { class: 'spacer' }), pick, loadBtn), ...draftSaveTools()];
 }
@@ -722,20 +726,31 @@ function draftSaveTools() {
   return [el('div', { class: 'tk-tools' }, name, el('label', { class: 'inline' }, pub, 'Público'), save, note), el('p', { class: 'help' }, what)];
 }
 
-// Passo 3: total de horas.
+// Passo 3: total de horas e quantidade de subtarefas (padrão: uma por atividade; mínimo: uma a cada 7h30).
 function stepHours() {
   const info = el('p');
+  const count = el('input', { type: 'number', class: 'short', step: 1, 'aria-label': 'Quantidade de subtarefas' });
+  const reset = el('button', { type: 'button', class: 'link' }, 'uma por atividade');
   const update = () => {
     const m = totalMin();
+    count.value = m ? String(chosenCount()) : '';
+    count.disabled = !m;
+    reset.hidden = wz.count === null;
     if (!m) { info.textContent = wz.totalText ? 'Total inválido (0h15 a 200h, em blocos de 15 min).' : ''; info.className = 'bad'; return; }
-    const n = subtaskCount(m);
-    const short = shortageMessage(m, wz.activities.length);
-    info.className = short ? 'bad' : '';
-    info.textContent = short || `${fmtHours(m)} = ${n} ${n === 1 ? 'subtarefa' : 'subtarefas'} (uma a cada 7h30).`;
+    const min = subtaskCount(m);
+    const max = Math.max(min, maxSubtasks(m, wz.activities.length));
+    count.min = String(min);
+    count.max = String(max);
+    const problem = shortageMessage(m, wz.activities.length) || countProblem(m, wz.activities.length, chosenCount());
+    info.className = problem ? 'bad' : '';
+    info.textContent = problem || `${fmtHours(m)} em ${chosenCount()} ${chosenCount() === 1 ? 'subtarefa' : 'subtarefas'}: de ${min} (uma a cada 7h30) a ${max} (uma por atividade).`;
   };
+  count.addEventListener('input', () => { const v = Number(count.value); wz.count = Number.isInteger(v) && count.value !== '' ? v : 0; reset.hidden = false; const keep = count.value; update(); count.value = keep; refreshNav(); });
+  reset.addEventListener('click', () => { wz.count = null; update(); refreshNav(); });
   const total = textInput(wz.totalText, { class: 'short', placeholder: 'ex.: 40h', 'aria-label': 'Total de horas' }, (v) => { wz.totalText = v; update(); });
   update();
-  return [field('Total de horas ', total), info, el('p', { class: 'help' }, 'De 0h15 a 200h, em blocos de 15 min. Exemplos: 7h30 dá 1 subtarefa; 8h dá 2; 40h dá 6.')];
+  return [field('Total de horas ', total), el('div', { class: 'tk-tools' }, field('Quantidade de subtarefas ', count), reset), info,
+    el('p', { class: 'help' }, 'De 0h15 a 200h, em blocos de 15 min. A quantidade já vem com uma subtarefa por atividade; dá para diminuir até o mínimo das horas (uma a cada 7h30: 7h30 pede 1; 8h, 2; 40h, 6). As horas são divididas entre as subtarefas, até 7h30 cada.')];
 }
 
 // Passo 4: subtarefas propostas (CAT, tamanho, título, descrição; mover atividades entre vizinhas).
