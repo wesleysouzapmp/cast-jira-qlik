@@ -899,7 +899,8 @@ function gridView({ clashes = [] } = {}) {
 }
 
 // Corpo da prévia/criação (o servidor revalida tudo).
-function requestBody({ withGrid = true } = {}) {
+// move: na prévia, o servidor leva o que bate com outro apontamento ao próximo horário livre.
+function requestBody({ withGrid = true, move = false } = {}) {
   const toMin = (s) => parseDuration(s) ?? 0;
   // Sem apontar, as horas só definem as subtarefas: vai a divisão padrão por percentual.
   const split = wz.logHours ? null : splitByPercent(totalMin(), wz.subs.map((s) => s.phase), DEFAULT_PERCENT).minutes;
@@ -918,6 +919,7 @@ function requestBody({ withGrid = true } = {}) {
     startDate: wz.startDate, startTime: wz.startTime, dailyLimit: wz.limit, logHours: wz.logHours,
     ...(withGrid && wz.logHours && wz.worklogs ? { worklogs: wz.worklogs.map((w) => ({ sub: w.sub, date: w.date, start: w.start, minutes: toMin(w.dur), comment: w.comment.trim() })) } : {}),
     ...(wz.templateId ? { templateId: wz.templateId } : {}),
+    ...(move ? { moveClashes: true } : {}),
   };
 }
 
@@ -943,8 +945,11 @@ async function loadPreview({ stay = false } = {}) {
   renderWizard();
   let err = null;
   try {
-    wz.preview = await api('/api/support/group/preview', requestBody());
+    wz.preview = await api('/api/support/group/preview', requestBody({ move: true }));
     wz.stale = false;
+    // Choques acertados pelo servidor: a grade passa a ser a devolvida (a mesma que a prévia mostra).
+    if (wz.preview.moved) wz.worklogs = wz.preview.worklogs.map((w) => ({ sub: w.sub, date: w.date, start: w.start, dur: formatDuration(w.minutes), comment: w.comment }));
+    if (wz.preview.unallocated) showError(`Não coube ${fmtHours(wz.preview.unallocated)} nos próximos dias; ajuste a grade.`, 'wzError');
   } catch (e) {
     err = e;
     showError(e.message, 'wzError');
@@ -995,6 +1000,7 @@ function stepPreview() {
       el('thead', {}, el('tr', {}, ...['Data', 'Já apontado', 'Automáticos previstos', 'Novos', 'Total', 'Situação'].map((h) => el('th', {}, h)))),
       el('tbody', {}, ...rows)),
     wz.stale ? el('p', { class: 'tk-note' }, 'A grade mudou depois desta prévia: clique em Atualizar prévia.') : '',
+    !wz.stale && p.moved ? el('p', { class: 'tk-note' }, `${p.moved === 1 ? '1 apontamento batia com outro horário (ou passava do limite do dia) e foi' : `${p.moved} apontamentos batiam com outros horários (ou passavam do limite do dia) e foram`} para o próximo horário livre. Confira abaixo antes de confirmar.`) : '',
     el('strong', {}, 'Apontamentos (ajuste aqui se precisar)'),
     gridView({ clashes: wz.stale ? [] : p.clashes }),
     el('div', { class: 'tk-tools' }, refresh, redo)];

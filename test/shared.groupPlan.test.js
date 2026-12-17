@@ -408,3 +408,37 @@ test('proposta com a quantidade escolhida: 1h30 e 3 atividades em 3 subtarefas; 
   assert.deepEqual(out.subtasks.map((s) => [s.activities, s.cat]), [[[0], 'CAT-105'], [[1], 'CAT-105'], [[2], 'CAT-166'], [[3], 'CAT-166'], [[4], 'CAT-166']]);
   assert.equal(proposeFromDraft(loaded(), 450, DRAFT, DRAFT_CATALOG, 2).exact, true); // mesma quantidade do rascunho
 });
+
+// ---------- mover para o próximo horário livre ----------
+import { moveClashes } from '../src/shared/groupPlan.js';
+
+test('moveClashes: só os que batem ou passam do limite vão para o próximo horário livre; o resto fica', () => {
+  // 17/12/2026 (quinta): já apontado 09:15–10:45 e 11:00–12:00.
+  const busy = [{ date: '2026-12-17', startMin: 555, endMin: 645 }, { date: '2026-12-17', startMin: 660, endMin: 720 }];
+  const worklogs = [
+    { sub: 0, date: '2026-12-17', start: '10:30', minutes: 30, comment: 'a' }, // bate (09:15–10:45)
+    { sub: 1, date: '2026-12-17', start: '11:00', minutes: 30, comment: 'b' }, // bate (11:00–12:00)
+    { sub: 2, date: '2026-12-17', start: '11:30', minutes: 30, comment: 'c' }, // bate (11:00–12:00)
+    { sub: 3, date: '2026-12-17', start: '13:00', minutes: 30, comment: 'd' }, // livre: fica
+  ];
+  const r = moveClashes({ worklogs, busy, startTime: '10:00', dailyLimit: 450 });
+  assert.equal(r.moved, 3);
+  assert.equal(r.unallocated, 0);
+  assert.deepEqual(r.worklogs.map((w) => [w.sub, w.date, w.start, w.minutes, w.comment]), [
+    [0, '2026-12-17', '12:00', 30, 'a'],
+    [1, '2026-12-17', '12:30', 30, 'b'],
+    [3, '2026-12-17', '13:00', 30, 'd'],
+    [2, '2026-12-17', '13:30', 30, 'c'],
+  ]);
+});
+
+test('moveClashes: dia cheio (limite) manda para o próximo dia útil; sem choque nada muda', () => {
+  const busy = [{ date: '2026-12-18', startMin: 480, endMin: 900 }]; // sexta com 7h já apontadas
+  const worklogs = [{ sub: 0, date: '2026-12-18', start: '15:00', minutes: 60, comment: '' }];
+  const r = moveClashes({ worklogs, busy, startTime: '08:00', dailyLimit: 450 });
+  assert.equal(r.moved, 1);
+  assert.deepEqual(r.worklogs.map((w) => [w.date, w.start, w.minutes]), [['2026-12-21', '08:00', 60]]); // segunda
+  const same = moveClashes({ worklogs, busy: [], startTime: '08:00', dailyLimit: 450 });
+  assert.equal(same.moved, 0);
+  assert.deepEqual(same.worklogs, worklogs);
+});

@@ -185,6 +185,16 @@ test('prévia: mostra o choque e o excesso do dia (sem recusar); a criação rec
   assert.equal(issuePosts(q2.jira).length, 0);
 });
 
+test('prévia com moveClashes: o que bate vai para o próximo horário livre e o choque some', async () => {
+  const q = quickSetup({ worklogs: { 'QSENSE-1': [{ id: '1', author: { accountId: ME }, started: '2026-11-30T12:30:00.000-0300', timeSpentSeconds: 1800 }] } });
+  const p = await previewGroup(q.ctx, parse({ worklogs: wls(), moveClashes: true, dailyLimit: 540 }));
+  assert.equal(p.moved, 1);
+  assert.deepEqual(p.clashes, []);
+  assert.deepEqual(p.worklogs.map((w) => [w.sub, w.date, w.start, w.minutes]), [[0, '2026-11-30', '08:00', 240], [1, '2026-11-30', '13:00', 240]]);
+  assert.equal(p.days[0].overBy, 0);
+  assert.equal(parse({ worklogs: wls() }).moveClashes, false);
+});
+
 test('automáticos ainda por gravar: entram na prévia, a proposta desvia deles e a criação recusa o excesso', async () => {
   const q = quickSetup();
   const autoStatus = async () => ({ paused: false, rules: [{ id: 'r1', key: 'SIJUD-9', summary: null, start: '17:00', minutes: 15, since: '2026-11-01', until: null, enabled: true }] });

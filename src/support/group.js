@@ -13,7 +13,7 @@ import { ScopeError, ConflictError } from '../worklog/service.js';
 import { validateActivity, validateTask } from './templates.js';
 import {
   GROUP_LIMITS, GROUP_CAT, PHASE_IDS, isWorkday, subtaskCount, shortageMessage, countProblem, isValidPartition, majorityPhase, hoursProblems,
-  planCalendar, groupDescription, minutesByDay, addDaysIso, fmtHours, autoPlanned, dayReport,
+  planCalendar, moveClashes, groupDescription, minutesByDay, addDaysIso, fmtHours, autoPlanned, dayReport,
 } from '../shared/groupPlan.js';
 import { epicLabel } from './render.js';
 
@@ -133,7 +133,7 @@ export function parseGroupInput(body, catalog, { requireWorklogs = false } = {})
     }
   } else if (logHours && requireWorklogs) throw new RangeError('Monte as datas dos apontamentos antes de confirmar.');
 
-  return { epicKey: body.epicKey, group, notes, activities, totalMinutes: total, subtasks, mode, ...(mode === 'percent' ? { percents: body.percents } : {}), startDate, startTime, dailyLimit, logHours, worklogs };
+  return { epicKey: body.epicKey, group, notes, activities, totalMinutes: total, subtasks, mode, ...(mode === 'percent' ? { percents: body.percents } : {}), startDate, startTime, dailyLimit, logHours, worklogs, moveClashes: body.moveClashes === true };
 }
 
 // Épico do usuário (em aberto) e a situação da agrupadora dele.
@@ -208,8 +208,22 @@ async function check(ctx, input, { strict = false } = {}) {
   const holidays = new Set(hol.keys());
   const off = dates.find((d) => !isWorkday(d, holidays));
   if (off) throw new ScopeError(`${fmtDate(off)} não é dia útil${hol.has(off) ? ` (${hol.get(off)})` : ' (fim de semana)'}; ajuste a grade de datas.`);
-  const { existing, auto } = await occupied(dates[0], dates.at(-1), holidays);
-  const report = dayReport({ worklogs, existing, auto, dailyLimit: input.dailyLimit });
+  let { existing, auto, busy } = await occupied(dates[0], dates.at(-1), holidays);
+  let report = dayReport({ worklogs, existing, auto, dailyLimit: input.dailyLimit });
+  // Prévia com moveClashes: o que bate ou passa do limite vai para o próximo horário livre.
+  let moved = 0;
+  if (!strict && input.moveClashes && (report.clashes.length || report.days.some((d) => d.overBy > 0))) {
+    const last = addDaysIso(dates.at(-1), 30);
+    const hol2 = new Set((await worklogService.holidaysBetween(dates[0], last)).keys());
+    ({ busy } = await occupied(dates[0], last, hol2));
+    const r = moveClashes({ worklogs, busy, startTime: input.startTime, dailyLimit: input.dailyLimit, holidays: hol2 });
+    worklogs = r.worklogs;
+    moved = r.moved;
+    unallocated += r.unallocated;
+    const d2 = worklogs.map((w) => w.date).sort();
+    ({ existing, auto } = await occupied(d2[0], d2.at(-1), hol2));
+    report = dayReport({ worklogs, existing, auto, dailyLimit: input.dailyLimit });
+  }
   if (strict) {
     const c = report.clashes[0];
     if (c) {
@@ -222,7 +236,7 @@ async function check(ctx, input, { strict = false } = {}) {
       throw new ScopeError(`${fmtDate(d.date)}: ${fmtHours(other)} já apontadas ou automáticas + ${fmtHours(d.newMinutes)} passam do limite diário de ${fmtHours(input.dailyLimit)}.`);
     }
   }
-  return { st, prep, worklogs, unallocated, report };
+  return { st, prep, worklogs, unallocated, report, moved };
 }
 
 // Regras de apontamento automático do usuário ({ paused, rules }) ou null se não der para ler.
@@ -234,7 +248,7 @@ async function readAutoStatus(ctx) {
 // Hoje no fuso -03:00 (AAAA-MM-DD).
 const localToday = () => new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
 
-const view = (input, st, worklogs, unallocated, report) => ({
+const view = (input, st, worklogs, unallocated, report, moved = 0) => ({
   epic: st.epic,
   group: input.group.key ? { status: 'existing', key: st.group.key, url: st.group.url, summary: st.group.summary } : { status: 'new', summary: input.group.summary },
   subtasks: input.subtasks.map(({ cat, size, summary, description, phase, minutes, activities, complete }) => ({ cat, size, summary, description, phase, minutes, activities, complete })),
@@ -243,12 +257,13 @@ const view = (input, st, worklogs, unallocated, report) => ({
   unallocated,
   days: report.days,
   clashes: report.clashes,
+  moved,
 });
 
 // Prévia: nada é gravado.
 export async function previewGroup(ctx, input) {
-  const { st, worklogs, unallocated, report } = await check(ctx, input);
-  return view(input, st, worklogs, unallocated, report);
+  const { st, worklogs, unallocated, report, moved } = await check(ctx, input);
+  return view(input, st, worklogs, unallocated, report, moved);
 }
 
 // Criação na fila única do usuário. Resposta: { group, subtasks: [{ index, status, key?, error? }],

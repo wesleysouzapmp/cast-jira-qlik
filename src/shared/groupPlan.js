@@ -427,3 +427,42 @@ export function dayReport({ worklogs, existing = [], auto = [], dailyLimit = 480
   });
   return { days, clashes };
 }
+
+// Apontamentos que batem com outro (já apontado, automático ou novo anterior) ou que passam o
+// limite do dia vão, inteiros, para o próximo horário livre: no mesmo dia a partir de startTime e,
+// se não couber, nos próximos dias úteis. Os outros ficam onde estão.
+// busy: [{ date, startMin, endMin }]. Devolve { worklogs (por data e hora), moved, unallocated }.
+export function moveClashes({ worklogs, busy = [], startTime = '08:00', dailyLimit = 480, holidays = new Set() }) {
+  const taken = busy.map((b) => ({ ...b }));
+  const used = (date) => taken.filter((b) => b.date === date).reduce((s, b) => s + (b.endMin - b.startMin), 0);
+  const free = (date, a, z) => z <= 1440 && !taken.some((b) => b.date === date && a < b.endMin && b.startMin < z);
+  const kept = [];
+  const moving = [];
+  for (const w of worklogs) {
+    const a = toMin(w.start);
+    if (free(w.date, a, a + w.minutes) && used(w.date) + w.minutes <= dailyLimit) {
+      kept.push(w);
+      taken.push({ date: w.date, startMin: a, endMin: a + w.minutes });
+    } else moving.push(w);
+  }
+  const first = ceil15(toMin(startTime));
+  let unallocated = 0;
+  const placed = moving.map((w) => {
+    let date = w.date;
+    for (let days = 0; days <= MAX_PLAN_DAYS; days++) {
+      if (isWorkday(date, holidays) && used(date) + w.minutes <= dailyLimit) {
+        for (let a = first; a + w.minutes <= 1440; a += STEP) {
+          if (free(date, a, a + w.minutes)) {
+            taken.push({ date, startMin: a, endMin: a + w.minutes });
+            return { ...w, date, start: hhmm(a) };
+          }
+        }
+      }
+      date = addDaysIso(date, 1);
+    }
+    unallocated += w.minutes;
+    return w;
+  });
+  const out = [...kept, ...placed].sort((x, y) => x.date.localeCompare(y.date) || x.start.localeCompare(y.start));
+  return { worklogs: out, moved: moving.length, unallocated };
+}
