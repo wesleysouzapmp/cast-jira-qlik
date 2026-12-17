@@ -408,6 +408,14 @@ test('validação: mais subtarefas que o mínimo das horas (uma por atividade) v
   assert.throws(() => parse({ subtasks: four }), /No máximo 3 subtarefas/);
 });
 
+test('validação: apontamentos podem ir para todas as subtarefas escolhidas (1h30 em 3)', () => {
+  const three = [0, 1, 2].map((k) => ({ activities: [k], cat: 'CAT-105', size: 'M', summary: `Sub ${k + 1}`, description: '', minutes: 30 }));
+  const logs = [0, 1, 2].map((k) => ({ sub: k, date: '2026-11-30', start: `1${k}:00`, minutes: 30, comment: '' }));
+  const out = parse({ totalMinutes: 90, subtasks: three, logHours: true, worklogs: logs });
+  assert.deepEqual(out.worklogs.map((w) => w.sub), [0, 1, 2]);
+  assert.throws(() => parse({ totalMinutes: 90, subtasks: three, logHours: true, worklogs: [...logs.slice(0, 2), { ...logs[2], sub: 3 }] }), /Apontamento 3: subtarefa inválida/);
+});
+
 // ---------- concluir ao apontar ----------
 const WF = {
   Aberto: ['Aguardando Execução', 'Concluído'],

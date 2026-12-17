@@ -105,7 +105,7 @@ export function parseGroupInput(body, catalog, { requireWorklogs = false } = {})
     if (!Array.isArray(body.worklogs) || !body.worklogs.length || body.worklogs.length > MAX_WORKLOGS) throw new RangeError(`Envie de 1 a ${MAX_WORKLOGS} apontamentos.`);
     worklogs = body.worklogs.map((w, k) => {
       const where = `Apontamento ${k + 1}`;
-      if (!isObj(w) || !isInt(w.sub) || w.sub < 0 || w.sub >= n) throw new RangeError(`${where}: subtarefa inválida.`);
+      if (!isObj(w) || !isInt(w.sub) || w.sub < 0 || w.sub >= subtasks.length) throw new RangeError(`${where}: subtarefa inválida.`);
       const date = checkDate(w.date, `${where}: data`);
       const start = checkStart(w.start, `${where}: horário`);
       if (!isInt(w.minutes) || w.minutes < 15 || w.minutes > GROUP_LIMITS.entryMax || w.minutes % 15) throw new RangeError(`${where}: duração inválida (15 a 480 min, blocos de 15).`);
