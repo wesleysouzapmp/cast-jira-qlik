@@ -8,6 +8,7 @@ import { parseGroupInput, groupStatus, previewGroup, createGroupFlow } from './s
 import { ACTIONS } from './support/actions.js';
 import { parseCompleteInput, previewComplete, runComplete } from './support/complete.js';
 import { parseStatusInput } from './status/service.js';
+import { parseSplitInput, parseSplitQuery } from './split/service.js';
 import { PHASES, DEFAULT_PERCENT, GROUP_LIMITS, GROUP_TITLE, GROUP_CAT, activitiesFromText } from './shared/groupPlan.js';
 import { createTemplateRepo, SYSTEM_TEMPLATE_ID } from './db/templates.js';
 import { epicSpaceFor } from './db/userData.js';
@@ -131,6 +132,26 @@ function registerStatusRoutes(app, { audit }) {
       moved: out.results.filter((r) => r.status === 'moved').map((r) => ({ key: r.key, from: r.from, path: r.path })),
       errors: out.results.filter((r) => r.status === 'error').map((r) => r.key),
     });
+    return out;
+  }));
+}
+
+// Tela "Quebra de atividade": busca e prévia sem gravar; a quebra roda na fila única do usuário,
+// com auditoria split.run.
+function registerSplitRoutes(app, { audit }) {
+  const handle = makeGuard();
+  const bad = (fn) => (x) => {
+    try { return fn(x); } catch (err) { if (err instanceof RangeError) throw new BadRequest(err.message); throw err; }
+  };
+  const query = bad(parseSplitQuery);
+  const input = bad(parseSplitInput);
+  app.get('/api/split/candidates', handle((req, ctx) => ctx.splitService.candidates(query(req.query))));
+  app.post('/api/split/preview', handle((req, ctx) => ctx.splitService.preview(input(req.body))));
+  app.post('/api/split/run', handle(async (req, ctx) => {
+    const i = input(req.body);
+    const out = await ctx.supportService.exclusive(() => ctx.splitService.run(i));
+    const keys = (st) => out.results.filter((r) => r.status === st).map((r) => r.key);
+    auditWeb(audit, req, 'split.run', { items: i.items, done: keys('done'), partial: keys('partial'), errors: keys('error') });
     return out;
   }));
 }
@@ -769,6 +790,7 @@ export function createApp({
   registerSupportRoutes(app, { audit, catalog, templates, users, db, autoRunner });
   registerWorklogRoutes(app, { audit, catalog, users });
   registerStatusRoutes(app, { audit });
+  registerSplitRoutes(app, { audit });
   if (autoRunner) registerAutoRoutes(app, { autoRunner, audit });
   if (holidayProvider) {
     app.get('/api/holidays', async (req, res) => {

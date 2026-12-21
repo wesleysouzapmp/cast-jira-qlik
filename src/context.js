@@ -15,6 +15,7 @@ import { createAiCommenter } from './worklog/ai.js';
 import { favoritesFor, autoStoreFor } from './db/userData.js';
 import { createSubtaskRepo } from './db/templates.js';
 import { createStatusService } from './status/service.js';
+import { createSplitService } from './split/service.js';
 import { createWorkflowRepo } from './db/workflow.js';
 
 export function createContextFactory({ db, users, baseUrl, holidays, makeClient = createJiraClient, makeAi = createAiCommenter }) {
@@ -47,9 +48,10 @@ export function createContextFactory({ db, users, baseUrl, holidays, makeClient 
     const supportService = createSupportService({ client, baseUrl, subtaskStore: createSubtaskRepo(db, userId) });
     const ai = makeAi({ apiKey: s.anthropicKey || undefined });
     const worklogService = createWorklogService({ client, baseUrl, supportService, ai, holidays });
+    const statusService = createStatusService({ client, baseUrl, workflow });
     const ctx = {
-      client, supportService, worklogService, ai,
-      statusService: createStatusService({ client, baseUrl, workflow }),
+      client, supportService, worklogService, ai, statusService,
+      splitService: createSplitService({ client, baseUrl, supportService, statusService }),
       favorites: favoritesFor(db, userId),
       autoStore: autoStoreFor(db, userId),
       secrets: { jiraEmail: s.jiraEmail, tokenStatus: s.tokenStatus, accountId: s.accountId },
