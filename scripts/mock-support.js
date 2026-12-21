@@ -209,6 +209,10 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
           const keys = jql.match(/parent in \(([^)]*)\)/)[1].split(',').map((s) => s.trim());
           found = [...issues.values()].filter((i) => keys.includes(i.fields.parent?.key));
           if (body.fields?.includes('parent')) return ok({ issues: found.map(view), isLast: true });
+        } else if (jql.startsWith('project = QSENSE AND issuetype = 10002 AND assignee')) {
+          // Quebra de atividade: tarefas de apoio do usuário em qualquer status, com as horas apontadas.
+          return ok({ issues: [...issues.values()].filter((i) => i.key.startsWith('QSENSE-') && (i.fields.issuetype?.hierarchyLevel ?? 0) === 0 && i.fields.assignee?.accountId === me)
+            .map((i) => view({ ...i, fields: { ...i.fields, timespent: (worklogs[i.key] ?? []).reduce((s, w) => s + w.timeSpentSeconds, 0) || i.fields.timespent || 0 } })), isLast: true });
         } else if (jql.startsWith('project = QSENSE')) {
           const keys = jql.match(/parent in \(([^)]*)\)/)[1].split(',').map((s) => s.trim());
           found = [...issues.values()].filter((i) => keys.includes(i.fields.parent?.key));
@@ -338,7 +342,7 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
           return ok({ worklogs: (worklogs[key] ?? []).filter((w) => startedMs(w.started) >= after && startedMs(w.started) < before) });
         }
         await sleep(150);
-        const w = { id: String(nextWl++), author: { accountId: me }, started: body.started, timeSpent: body.timeSpent, timeSpentSeconds: seconds(body.timeSpent), comment: body.comment };
+        const w = { id: String(nextWl++), author: { accountId: me }, started: body.started, timeSpent: body.timeSpent, timeSpentSeconds: body.timeSpentSeconds ?? seconds(body.timeSpent), comment: body.comment };
         (worklogs[key] ??= []).push(w);
         issues.get(key).fields.timespent += w.timeSpentSeconds;
         return ok(w, 201);

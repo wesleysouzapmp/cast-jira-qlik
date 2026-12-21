@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quebra de atividade</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="painel.html" aria-label="cast-jira-qlik, início"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect class="bar" x="1" y="3" width="3" height="14" rx="1"/><rect class="bar" x="6" y="7" width="3" height="10" rx="1"/><rect class="bar on" x="11" y="10" width="3" height="7" rx="1"/><rect class="bar" x="16" y="5" width="3" height="12" rx="1"/></svg>cast-jira-qlik</a>
+    <nav class="pages" aria-label="Páginas">
+      <span class="nav-group">Rotina</span>
+      <a href="painel.html">Meus apontamentos</a>
+      <a href="apontar.html">Apontar horas</a>
+      <a href="apoio.html">Tarefas de apoio</a>
+      <a href="status.html">Mudar status</a>
+      <a href="quebra.html" aria-current="page">Quebra de atividade</a>
+      <span class="nav-group">UST</span>
+      <a href="catalogo.html">Catálogo de UST</a>
+      <a href="tamanhos.html">Tamanhos e UST</a>
+      <span class="nav-group">Integração Qlik</span>
+      <a href="index.html">API Tester</a>
+    </nav>
+    <div class="conn">
+      <span id="baseUrl" class="mono"></span>
+      <span id="user" class="muted"></span>
+      <span id="tokenBadge" class="badge">…</span>
+    </div>
+  </header>
+
+  <div id="tokenBanner" class="banner" hidden>
+    <strong>Token do Jira não configurado.</strong>
+    <a href="conta.html">Configure em Minha conta</a>.
+  </div>
+
+  <main class="page stack">
+    <section class="panel">
+      <div class="actions">
+        <h1>Quebra de atividade</h1>
+        <span id="count" class="muted"></span>
+        <span class="spacer"></span>
+        <label class="inline">Horas mínimas <input type="number" id="minHours" min="1" max="999" step="0.25" value="40"></label>
+        <label class="inline">Subtarefas por tarefa <input type="number" id="parts" min="2" max="20" step="1" value="4"></label>
+        <button id="btnSearch">Buscar</button>
+      </div>
+      <div class="actions">
+        <span id="picked" class="muted">Nenhuma tarefa marcada.</span>
+        <span class="spacer"></span>
+        <button id="btnPreview" class="primary" disabled>Ver prévia</button>
+      </div>
+      <p class="help">Tarefas de apoio do QSENSE atribuídas a você, em qualquer status, com pelo menos as horas mínimas apontadas (agrupadoras ficam de fora). Para cada tarefa marcada, o app cria as subtarefas embaixo dela (mesmo CAT e Tamanho, se você não trocar na prévia), move os seus apontamentos para elas em ordem de data, sem partir nenhum, transforma a tarefa em agrupadora (CAT-87) e deixa as subtarefas no status da original. Apontamentos de outras pessoas ficam na agrupadora. Nada muda antes de você confirmar a prévia.</p>
+      <div id="truncatedNote" class="banner" hidden>Mostrando só as primeiras 1000 tarefas de apoio.</div>
+      <div id="errorBox" class="error" hidden></div>
+      <div class="grid-wrap">
+        <table class="items">
+          <thead>
+            <tr><th><input type="checkbox" id="checkAll" aria-label="Marcar todas"></th><th>Chave</th><th>Resumo</th><th>Status</th><th>CAT</th><th>Tamanho</th><th>Horas</th></tr>
+          </thead>
+          <tbody id="items"><tr><td colspan="7" class="muted">Informe as horas mínimas e clique em Buscar.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="splitDialog" class="wide">
+    <h2>Quebrar atividades</h2>
+    <div id="spError" class="error" hidden></div>
+    <div id="spBody" class="wz-body"></div>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button id="spCancel">Cancelar</button>
+      <button id="spRefresh">Atualizar prévia</button>
+      <button id="spGo" class="primary" disabled>Confirmar</button>
+    </div>
+  </dialog>
+
+  <script src="session.js"></script>
+  <script type="module" src="quebra.js"></script>
+</body>
+</html>
