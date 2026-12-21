@@ -86,7 +86,7 @@ function render() {
     const box = el('input', { type: 'checkbox', checked: state.picked.has(i.key), ariaLabel: `Marcar ${i.key}` });
     box.addEventListener('change', () => { if (box.checked) state.picked.add(i.key); else state.picked.delete(i.key); renderPicked(); });
     return el('tr', {},
-      el('td', {}, box), el('td', {}, link(i.key, i.url)), el('td', { class: 'wrap' }, i.summary), el('td', {}, i.status),
+      el('td', {}, box), el('td', {}, link(i.key, i.url)), el('td', { class: 'wrap' }, i.summary, i.resume ? el('span', { class: 'tk-note' }, ' · conversão interrompida') : null), el('td', {}, i.status),
       el('td', {}, i.parent ?? '—'), el('td', {}, i.epic ?? '—'),
       el('td', { title: i.catLabel }, i.cat ?? '—'), el('td', {}, i.size ?? '—'), el('td', { class: 'mono' }, hours(i.timeSpentMin)));
   }));
@@ -174,7 +174,9 @@ function renderDialog() {
       const head = el('h3', {}, p?.url ? link(row.key, p.url) : row.key, p?.summary ? ` — ${p.summary}` : '');
       if (!p || p.error) return el('div', { class: 'stack' }, head, controls(row, p), el('p', { class: 'bad' }, p?.error ?? 'Sem prévia.'));
       return el('div', { class: 'stack' }, head, controls(row, p),
-        el('p', {}, `Vira Tarefa de apoio (CAT-87)${p.epic ? ` com pai ${p.epic}` : ' sem épico'}, saindo de ${p.parent ?? '—'}. Subtarefas novas em Em Execução.`),
+        el('p', {}, p.resume
+          ? `Já virou Tarefa de apoio (conversão interrompida): o app completa o que faltar (pai ${p.epic ?? 'sem épico'}, CAT-87), cria as subtarefas em Em Execução e move os apontamentos.`
+          : `Vira Tarefa de apoio (CAT-87)${p.epic ? ` com pai ${p.epic}` : ' sem épico'}, saindo de ${p.parent ?? '—'}. Subtarefas novas em Em Execução.`),
         el('p', { class: 'muted' }, `Status ${p.status} · ${hours(p.mineMin)} seus para mover`, p.othersMin ? el('span', { class: 'tk-note' }, ` · ${hours(p.othersMin)} de outras pessoas ficam na agrupadora`) : ''),
         el('table', { class: 'items' },
           el('thead', {}, el('tr', {}, el('th', {}, 'Subtarefa'), el('th', {}, 'Horas'), el('th', {}, 'Apontamentos'), el('th', {}, 'Período'))),

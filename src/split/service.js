@@ -10,6 +10,7 @@ import { QSENSE } from '../support/models.js';
 import { supportTaskInfo } from '../support/render.js';
 import { optionText } from '../support/jiraFields.js';
 import { normSize, catOf, SIZES } from '../shared/ustCatalog.js';
+import { GROUP_CAT } from '../shared/groupPlan.js';
 import { splitWorklogs, MIN_PARTS, MAX_PARTS } from './plan.js';
 
 const PAGE_SIZE = 100;
@@ -18,7 +19,8 @@ const BATCH = 100;
 const OFFSET_MS = 3 * 3600 * 1000; // horário de Brasília (-03:00)
 export const MAX_ITEMS = 50;
 const KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
-const JQL = `project = ${QSENSE.projectKey} AND issuetype in subTaskIssueTypes() AND assignee = currentUser() ORDER BY updated DESC`;
+// Subtarefas e também Tarefas de apoio (para achar conversões interrompidas), já pelo tempo apontado.
+const jqlFor = (minHours) => `project = ${QSENSE.projectKey} AND (issuetype in subTaskIssueTypes() OR issuetype = ${QSENSE.issueTypeId}) AND assignee = currentUser() AND timespent >= ${Math.round(minHours * 60)} ORDER BY updated DESC`; // o JQL compara timespent em minutos
 export const NEW_STATUS = 'Em Execução';
 const MOVE_POLLS = 45;
 const MOVE_WAIT_MS = 2000;
@@ -28,6 +30,8 @@ const startedMs = (w) => Date.parse(String(w.started).replace(/([+-]\d{2})(\d{2}
 const minutesOf = (w) => Math.round((w.timeSpentSeconds ?? 0) / 60);
 const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
 const bulkText = (res) => `HTTP ${res.status} ${(res.data?.errors ?? []).map((e) => e?.message ?? '').join(' ') || jiraMessage(res.data)}`.trim();
+// Descrição das subtarefas novas (o TJMG exige descrição na subtarefa).
+export const partDescription = (t, k, n) => `Parte ${k} de ${n} da atividade ${t.key} - ${t.summary}.`;
 export const partSummary = (summary, k, n) => `${summary} - parte ${k}/${n}`;
 
 // Query de /api/split/candidates: { minHours } entre 1 e 999, em passos de 0,25.
@@ -82,7 +86,28 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
     if (!accountId) accountId = (await call({ method: 'GET', path: '/rest/api/3/myself' }, 'Usuário do token')).accountId;
     return accountId;
   }
-  const fieldsFor = (prep) => ['summary', 'status', 'issuetype', 'project', 'parent', 'assignee', 'timespent', QSENSE.catalogFieldId, ...(prep.size ? [prep.size.id] : [])];
+  const fieldsFor = (prep) => ['summary', 'status', 'issuetype', 'project', 'parent', 'assignee', 'timespent', 'subtasks', QSENSE.catalogFieldId, ...(prep.size ? [prep.size.id] : [])];
+
+  // Histórico do Jira: { fromSubtask (já foi subtarefa e virou tarefa), oldCat (CAT antes do CAT-87),
+  // oldParent (agrupadora de quando era subtarefa) }.
+  async function history(key) {
+    const found = { fromSubtask: false, oldCat: null, oldParent: null };
+    for (let page = 0, startAt = 0; page < MAX_PAGES; page++) {
+      const res = await client.call({ method: 'GET', path: `/rest/api/3/issue/${key}/changelog`, query: { startAt, maxResults: PAGE_SIZE } });
+      if (!res.ok) return found;
+      const values = res.data?.values ?? [];
+      for (const h of values) {
+        for (const it of h.items ?? []) {
+          if ((it.fieldId === QSENSE.catalogFieldId || it.field === 'Item do Catálogo') && catOf(it.toString) === GROUP_CAT && catOf(it.fromString)) found.oldCat = catOf(it.fromString);
+          if ((it.fieldId === 'issuetype' || it.field === 'issuetype') && /^sub/i.test(String(it.fromString ?? '')) && !/^sub/i.test(String(it.toString ?? ''))) found.fromSubtask = true;
+          if (it.field === 'IssueParentAssociation' && it.fromString && !it.toString) found.oldParent = String(it.fromString);
+        }
+      }
+      startAt += values.length;
+      if (!values.length || res.data?.isLast === true || (Number.isFinite(res.data?.total) && startAt >= res.data.total)) break;
+    }
+    return found;
+  }
 
   // Épico de cada agrupadora (pai das subtarefas): chave da agrupadora → chave do épico ou null.
   async function epicsOf(parentKeys) {
@@ -98,11 +123,26 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
   function describe(i, prep, epics = new Map()) {
     const info = supportTaskInfo(i);
     const parent = i.fields?.parent?.key ?? null;
+    const type = i.fields?.issuetype ?? {};
+    // Possível conversão interrompida: Tarefa de apoio sem subtarefas (o histórico confirma depois).
+    const loneTask = !type.subtask && String(type.id) === QSENSE.issueTypeId && !(i.fields?.subtasks ?? []).length;
     return {
       key: i.key, id: String(i.id ?? ''), url: browse(i.key), summary: i.fields?.summary ?? '', status: i.fields?.status?.name ?? '',
       cat: info?.cat ?? null, catLabel: info?.catLabel ?? '', size: prep.size ? normSize(optionText(i.fields?.[prep.size.id])) : null,
-      timeSpentMin: Math.round((i.fields?.timespent ?? 0) / 60), parent, epic: parent ? epics.get(parent) ?? null : null, group: isGroupInfo(info),
+      timeSpentMin: Math.round((i.fields?.timespent ?? 0) / 60), parent, epic: parent ? epics.get(parent) ?? null : null,
+      group: isGroupInfo(info), subtask: type.subtask === true, loneTask, resume: false,
     };
+  }
+
+  // Tarefa sem subtarefas que já foi subtarefa: marca como retomada, com o CAT antigo e o épico.
+  async function asResume(d) {
+    const h = await history(d.key);
+    if (!h.fromSubtask) return false;
+    d.resume = true;
+    if (d.group) { d.cat = h.oldCat; d.catLabel = ''; }
+    if (d.parent) d.epic = d.parent; // já está embaixo do épico
+    else if (h.oldParent) d.epic = (await epicsOf([h.oldParent])).get(h.oldParent) ?? null;
+    return true;
   }
 
   async function candidates({ minHours }) {
@@ -112,18 +152,21 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
     let truncated = false;
     for (let page = 0; ; page++) {
       if (page === MAX_PAGES) { truncated = true; break; }
-      const data = await call({ method: 'POST', path: '/rest/api/3/search/jql', body: { jql: JQL, maxResults: PAGE_SIZE, fields: fieldsFor(prep), ...(nextPageToken ? { nextPageToken } : {}) } }, 'Busca das tarefas de apoio');
+      const data = await call({ method: 'POST', path: '/rest/api/3/search/jql', body: { jql: jqlFor(minHours), maxResults: PAGE_SIZE, fields: fieldsFor(prep), ...(nextPageToken ? { nextPageToken } : {}) } }, 'Busca das tarefas de apoio');
       issues.push(...(data.issues ?? []));
       if (!data.nextPageToken || data.isLast === true) break;
       nextPageToken = data.nextPageToken;
     }
-    const big = issues.filter((i) => i.fields?.issuetype?.subtask && (i.fields?.timespent ?? 0) >= minHours * 3600);
-    const epics = await epicsOf(big.map((i) => i.fields?.parent?.key));
-    const items = big
-      .map((i) => describe(i, prep, epics))
-      .filter((d) => !d.group)
+    const big = issues.filter((i) => (i.fields?.timespent ?? 0) >= minHours * 3600);
+    const epics = await epicsOf(big.filter((i) => i.fields?.issuetype?.subtask).map((i) => i.fields?.parent?.key));
+    const picked = [];
+    for (const d of big.map((i) => describe(i, prep, epics))) {
+      if (d.subtask && !d.group) picked.push(d);
+      else if (d.loneTask && await asResume(d)) picked.push(d);
+    }
+    const items = picked
       .sort((a, b) => b.timeSpentMin - a.timeSpentMin || a.key.localeCompare(b.key))
-      .map(({ group, ...d }) => d);
+      .map(({ subtask, loneTask, ...d }) => d);
     return { items, truncated };
   }
 
@@ -141,10 +184,11 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
       const i = found.get(key);
       if (!i) { out.set(key, { error: `${key} não encontrada ou sem acesso.` }); continue; }
       const f = i.fields ?? {};
-      if (f.project?.key !== QSENSE.projectKey || f.issuetype?.subtask !== true) { out.set(key, { error: `${key} não é uma subtarefa do ${QSENSE.projectKey}.` }); continue; }
-      if (f.assignee?.accountId !== acc) { out.set(key, { error: `${key} não está atribuída a você.` }); continue; }
       const d = describe(i, prep, epics);
-      if (d.group) { out.set(key, { error: `${key} tem o CAT-87 (agrupadora); não dá para quebrar.` }); continue; }
+      if (d.loneTask) await asResume(d);
+      if (f.project?.key !== QSENSE.projectKey || (!d.subtask && !d.resume)) { out.set(key, { error: `${key} não é uma subtarefa do ${QSENSE.projectKey} (nem uma conversão interrompida).` }); continue; }
+      if (f.assignee?.accountId !== acc) { out.set(key, { error: `${key} não está atribuída a você.` }); continue; }
+      if (d.subtask && d.group) { out.set(key, { error: `${key} tem o CAT-87 (agrupadora); não dá para quebrar.` }); continue; }
       const wl = await call({ method: 'GET', path: `/rest/api/3/issue/${key}/worklog`, query: { maxResults: 5000 } }, `Apontamentos de ${key}`);
       const all = (wl.worklogs ?? []).slice().sort((a, b) => startedMs(a) - startedMs(b));
       const mine = all.filter((w) => w.author?.accountId === acc);
@@ -161,7 +205,7 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
     if (!size) return { error: `${row.task.key}: sem Tamanho; informe o Tamanho das subtarefas.` };
     const split = splitWorklogs(row.mine.map((w) => ({ ...w, minutes: minutesOf(w) })), item.parts);
     if (split.error) return { error: `${row.task.key}: ${split.error}` };
-    return { cat, size, parts: split.parts.map((p, k) => ({ summary: partSummary(row.task.summary, k + 1, item.parts), worklogs: p })) };
+    return { cat, size, parts: split.parts.map((p, k) => ({ summary: partSummary(row.task.summary, k + 1, item.parts), description: partDescription(row.task, k + 1, item.parts), worklogs: p })) };
   }
 
   async function preview({ items }) {
@@ -175,7 +219,7 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
         if (p.error) return { key: item.key, error: p.error };
         const t = row.task;
         return {
-          key: t.key, url: t.url, summary: t.summary, status: t.status, parent: t.parent, epic: t.epic, cat: p.cat, size: p.size, catOrig: t.cat, sizeOrig: t.size,
+          key: t.key, url: t.url, summary: t.summary, status: t.status, parent: t.parent, epic: t.epic, resume: t.resume, cat: p.cat, size: p.size, catOrig: t.cat, sizeOrig: t.size,
           totalMin: t.timeSpentMin, mineMin: row.mine.reduce((s, w) => s + minutesOf(w), 0), othersMin: row.othersMin,
           parts: p.parts.map((x) => ({
             summary: x.summary, minutes: x.worklogs.reduce((s, w) => s + w.minutes, 0), count: x.worklogs.length,
@@ -216,23 +260,24 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
     if (p.error) { result.errors.push(p.error); return result; }
     const fail = (res) => `HTTP ${res.status} ${jiraMessage(res.data)}`.trim();
 
-    // 1. Conversão: recusada → nada mais muda.
-    const why = await convert(item.key, row.task.id);
-    if (why) { result.errors.push(`${item.key}: ${why}`); return result; }
-    result.converted = true;
+    // 1. Conversão (pulada na retomada: já é Tarefa de apoio). Recusada → nada mais muda.
     result.status = 'partial';
-
-    // 2. Pai = épico da agrupadora antiga. 3. CAT-87.
-    if (row.task.epic) {
+    if (!row.task.resume) {
+      const why = await convert(item.key, row.task.id);
+      if (why) { result.errors.push(`${item.key}: ${why}`); result.status = 'error'; return result; }
+    }
+    result.converted = true;
+    // 2. Pai = épico da agrupadora antiga (se ainda não tem). 3. CAT-87 (se ainda não tem).
+    if (row.task.epic && row.task.parent !== row.task.epic) {
       const par = await client.call({ method: 'PUT', path: `/rest/api/3/issue/${item.key}`, body: { fields: { parent: { key: row.task.epic } } } });
       if (!par.ok) result.errors.push(`Épico ${row.task.epic} não ficou como pai de ${item.key} (${fail(par)}); ajuste no Jira.`);
     }
-    const put = await client.call({ method: 'PUT', path: `/rest/api/3/issue/${item.key}`, body: { fields: { [QSENSE.catalogFieldId]: prep.groupCat.value } } });
+    const put = row.task.group ? { ok: true } : await client.call({ method: 'PUT', path: `/rest/api/3/issue/${item.key}`, body: { fields: { [QSENSE.catalogFieldId]: prep.groupCat.value } } });
     if (!put.ok) result.errors.push(`Item do Catálogo de ${item.key} não mudou para CAT-87 (${fail(put)}).`);
 
     // 4. Subtarefas novas: qualquer falha para aqui, sem mover apontamentos.
     for (const part of p.parts) {
-      const r = await supportService.createSubtask(prep, { groupKey: item.key, epic: null, task: { cat: p.cat, size: p.size, summary: part.summary, description: '' } });
+      const r = await supportService.createSubtask(prep, { groupKey: item.key, epic: null, task: { cat: p.cat, size: p.size, summary: part.summary, description: part.description } });
       if (r.status !== 'created') {
         result.errors.push(`Subtarefa "${part.summary}": ${r.error}. Nenhum apontamento foi movido.`);
         return result;

@@ -43,3 +43,12 @@ são tarefas de apoio). Teste no Jira real (QSENSE-4215) confirmou:
 
 ## Fora do escopo
 Tarefas de outros projetos, partir apontamentos, renomear a original, MCP.
+
+## Ajustes após o primeiro uso real (QSENSE-4188)
+
+- O TJMG exige **Descrição** na subtarefa. As subtarefas novas levam "Parte k de n da atividade CHAVE - resumo.".
+- **Retomada de conversão interrompida.** A busca também traz Tarefas de apoio do usuário sem subtarefas que o histórico do Jira mostra que já foram subtarefa (issuetype Subtask → Task).
+  - O CAT antigo vem do histórico (a troca para CAT-87). Se a tarefa já voltou para o CAT antigo, vale o atual. Se não houver CAT, a prévia pede.
+  - O épico é o pai atual ou, sem pai, o épico da agrupadora antiga (do histórico).
+  - Ao confirmar, não converte de novo: completa o pai e o CAT-87 se faltarem, cria as subtarefas em Em Execução e move os apontamentos.
+- O JQL compara `timespent` em **minutos** (não segundos); a busca filtra as horas no próprio JQL.

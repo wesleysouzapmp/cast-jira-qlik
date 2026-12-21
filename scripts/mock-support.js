@@ -176,7 +176,10 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
   const TYPE_ID = { 1: '10000', 0: '10002', '-1': '10010' };
   const withCat = (name) => ({ name, statusCategory: { key: CATS[name] ?? 'indeterminate' } });
   const view = (i) => ({ ...i, fields: { ...i.fields, project: i.fields.project ?? { key: i.key.split('-')[0] },
-    issuetype: { ...i.fields.issuetype, id: TYPE_ID[i.fields.issuetype?.hierarchyLevel ?? 0], subtask: i.fields.issuetype?.hierarchyLevel === -1 }, status: withCat(i.fields.status?.name) } });
+    issuetype: { ...i.fields.issuetype, id: TYPE_ID[i.fields.issuetype?.hierarchyLevel ?? 0], subtask: i.fields.issuetype?.hierarchyLevel === -1 }, status: withCat(i.fields.status?.name),
+    subtasks: [...issues.values()].filter((x) => x.fields.parent?.key === i.key && x.fields.issuetype?.hierarchyLevel === -1).map((x) => ({ key: x.key })) } });
+  // Histórico das conversões (Quebra de atividade): chave → { oldParent }.
+  const converted = new Map();
   const seconds = (ts) => (Number(ts.match(/(\d+)h/)?.[1] ?? 0) * 60 + Number(ts.match(/(\d+)m/)?.[1] ?? 0)) * 60;
   const startedMs = (s) => Date.parse(s.replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
 
@@ -211,9 +214,9 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
           const keys = jql.match(/parent in \(([^)]*)\)/)[1].split(',').map((s) => s.trim());
           found = [...issues.values()].filter((i) => keys.includes(i.fields.parent?.key));
           if (body.fields?.includes('parent')) return ok({ issues: found.map(view), isLast: true });
-        } else if (jql.startsWith('project = QSENSE AND issuetype in subTaskIssueTypes() AND assignee')) {
-          // Quebra de atividade: subtarefas do usuário em qualquer status, com as horas apontadas.
-          return ok({ issues: [...issues.values()].filter((i) => i.key.startsWith('QSENSE-') && i.fields.issuetype?.hierarchyLevel === -1 && i.fields.assignee?.accountId === me)
+        } else if (jql.startsWith('project = QSENSE AND (issuetype in subTaskIssueTypes() OR issuetype = 10002) AND assignee')) {
+          // Quebra de atividade: subtarefas e tarefas de apoio do usuário em qualquer status, com as horas apontadas.
+          return ok({ issues: [...issues.values()].filter((i) => i.key.startsWith('QSENSE-') && (i.fields.issuetype?.hierarchyLevel ?? 0) <= 0 && i.fields.assignee?.accountId === me)
             .map((i) => view({ ...i, fields: { ...i.fields, timespent: (worklogs[i.key] ?? []).reduce((s, w) => s + w.timeSpentSeconds, 0) || i.fields.timespent || 0 } })), isLast: true });
         } else if (jql.startsWith('project = QSENSE')) {
           const keys = jql.match(/parent in \(([^)]*)\)/)[1].split(',').map((s) => s.trim());
@@ -285,8 +288,12 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
         if (!body.sendBulkNotification) return { status: 403, ok: false, data: { errors: [{ message: 'Você não tem as permissões necessárias para desabilitar notificações de e-mail em massa para esta operação.' }] } };
         const [[target, src]] = Object.entries(body.targetToSourcesMapping);
         if (target.split(',').length > 2) return { status: 400, ok: false, data: { errors: [{ message: 'Pai fora do projeto (simulado)' }] } };
-        for (const k of src.issueIdsOrKeys) { const i = issues.get(k); if (i) { i.fields.issuetype = { name: 'Tarefa de apoio', hierarchyLevel: 0 }; delete i.fields.parent; } }
+        for (const k of src.issueIdsOrKeys) { const i = issues.get(k); if (i) { converted.set(k, { oldParent: i.fields.parent?.key ?? null }); i.fields.issuetype = { name: 'Tarefa de apoio', hierarchyLevel: 0 }; delete i.fields.parent; } }
         return ok({ taskId: '7001' }, 201);
+      }
+      if ((m0 = path.match(/^\/rest\/api\/3\/issue\/([^/]+)\/changelog$/))) {
+        const cv = converted.get(m0[1]);
+        return ok({ values: cv ? [{ created: new Date().toISOString(), items: [{ fieldId: 'issuetype', field: 'issuetype', fromString: 'Subtask', toString: 'Task' }, { field: 'IssueParentAssociation', fromString: cv.oldParent, toString: null }] }] : [], isLast: true });
       }
       if (path.startsWith('/rest/api/3/bulk/queue/')) return ok({ status: 'COMPLETE', failedAccessibleIssues: {}, processedAccessibleIssues: [1] });
       if (path === '/rest/api/3/issue/bulkfetch') return ok({ issues: body.issueIdsOrKeys.map((k) => issues.get(k)).filter(Boolean).map((i) => (body.fields?.includes('parent') ? view(i) : i)), issueErrors: [] });
@@ -319,6 +326,8 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
         const sizeOpt = SIZE_OPTIONS.find((o) => o.id === body.fields.customfield_10300?.id);
         const isGroup = childOpt.id === '13087';
         const isSub = String(body.fields.issuetype?.id) === '10010';
+        // Como no TJMG: subtarefa exige descrição.
+        if (isSub && !body.fields.description) return { status: 400, ok: false, data: { errorMessages: [], errors: { description: 'Descrição é necessário.' } } };
         if (isSub && !issues.get(body.fields.parent?.key)) return { status: 400, ok: false, data: { errorMessages: [], errors: { parent: 'Pai da subtarefa inválido (simulado)' } } };
         if (!sizeOpt && !isGroup) return { status: 400, ok: false, data: { errorMessages: [], errors: { customfield_10300: 'Tamanho inválido (simulado)' } } };
         const key = `QSENSE-${nextIssue++}`;
