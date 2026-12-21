@@ -1,5 +1,5 @@
-// Tela "Quebra de atividade": busca as Tarefas de apoio com muitas horas, prévia da quebra de cada
-// marcada (subtarefas e divisão dos apontamentos) e a gravação. Texto do Jira só por textContent.
+// Tela "Quebra de atividade": busca as subtarefas com muitas horas, prévia da quebra de cada marcada
+// (conversão em Tarefa de apoio, subtarefas novas e divisão dos apontamentos) e a gravação. Texto do Jira só por textContent.
 const $ = (id) => document.getElementById(id);
 const PREFS = 'quebra.filtros';
 const SIZES = ['P', 'M', 'G', 'Hora'];
@@ -36,7 +36,7 @@ async function search() {
   showError('');
   state.loading = true;
   state.picked.clear();
-  $('items').replaceChildren(el('tr', {}, el('td', { colSpan: 7, class: 'muted' }, 'Buscando no Jira…')));
+  $('items').replaceChildren(el('tr', {}, el('td', { colSpan: 9, class: 'muted' }, 'Buscando no Jira…')));
   renderPicked();
   try {
     const r = await api(`/api/split/candidates?minHours=${encodeURIComponent($('minHours').value)}`);
@@ -52,9 +52,9 @@ async function search() {
 }
 
 function render() {
-  $('count').textContent = state.loading ? '' : `${state.items.length} ${state.items.length === 1 ? 'tarefa' : 'tarefas'}`;
+  $('count').textContent = state.loading ? '' : `${state.items.length} ${state.items.length === 1 ? 'subtarefa' : 'subtarefas'}`;
   if (!state.items.length) {
-    $('items').replaceChildren(el('tr', {}, el('td', { colSpan: 7, class: 'muted' }, 'Nenhuma tarefa com essas horas.')));
+    $('items').replaceChildren(el('tr', {}, el('td', { colSpan: 9, class: 'muted' }, 'Nenhuma subtarefa com essas horas.')));
     renderPicked();
     return;
   }
@@ -63,6 +63,7 @@ function render() {
     box.addEventListener('change', () => { if (box.checked) state.picked.add(i.key); else state.picked.delete(i.key); renderPicked(); });
     return el('tr', {},
       el('td', {}, box), el('td', {}, link(i.key, i.url)), el('td', { class: 'wrap' }, i.summary), el('td', {}, i.status),
+      el('td', {}, i.parent ?? '—'), el('td', {}, i.epic ?? '—'),
       el('td', { title: i.catLabel }, i.cat ?? '—'), el('td', {}, i.size ?? '—'), el('td', { class: 'mono' }, hours(i.timeSpentMin)));
   }));
   renderPicked();
@@ -70,7 +71,7 @@ function render() {
 
 function renderPicked() {
   const n = state.picked.size;
-  $('picked').textContent = n ? `${n} ${n === 1 ? 'tarefa marcada' : 'tarefas marcadas'}.` : 'Nenhuma tarefa marcada.';
+  $('picked').textContent = n ? `${n} ${n === 1 ? 'subtarefa marcada' : 'subtarefas marcadas'}.` : 'Nenhuma subtarefa marcada.';
   $('btnPreview').disabled = !n;
   $('checkAll').checked = n > 0 && n === state.items.length;
 }
@@ -127,7 +128,7 @@ function renderDialog() {
     $('spRefresh').hidden = true;
     $('spCancel').textContent = 'Fechar';
     body.replaceChildren(...sp.result.results.map((r) => el('div', { class: 'stack' },
-      el('h3', {}, r.key, ' — ', el('span', { class: r.status === 'done' ? 'ok' : 'bad' }, r.status === 'done' ? 'quebrada' : r.status === 'partial' ? 'quebrada com avisos' : 'não quebrada')),
+      el('h3', {}, r.key, ' — ', el('span', { class: r.status === 'done' ? 'ok' : 'bad' }, r.status === 'done' ? 'quebrada' : r.status === 'partial' ? (r.converted ? 'convertida, com avisos' : 'quebrada com avisos') : 'não quebrada')),
       r.subtasks?.length ? el('p', {}, 'Subtarefas: ', ...r.subtasks.flatMap((s, k) => [k ? ', ' : '', link(s.key, s.url)]), ` · ${r.moved} ${r.moved === 1 ? 'apontamento movido' : 'apontamentos movidos'}`) : null,
       r.errors?.length ? el('ul', {}, ...r.errors.map((e) => el('li', { class: 'bad' }, e))) : null)));
     return;
@@ -136,7 +137,7 @@ function renderDialog() {
   $('spRefresh').hidden = false;
   $('spCancel').textContent = 'Cancelar';
   if (!sp.preview) {
-    body.replaceChildren(el('p', { class: 'muted' }, sp.busy ? 'Lendo as tarefas e os apontamentos no Jira…' : ''));
+    body.replaceChildren(el('p', { class: 'muted' }, sp.busy ? 'Lendo as subtarefas e os apontamentos no Jira…' : ''));
     go.disabled = true;
     return;
   }
@@ -149,6 +150,7 @@ function renderDialog() {
       const head = el('h3', {}, p?.url ? link(row.key, p.url) : row.key, p?.summary ? ` — ${p.summary}` : '');
       if (!p || p.error) return el('div', { class: 'stack' }, head, controls(row, p), el('p', { class: 'bad' }, p?.error ?? 'Sem prévia.'));
       return el('div', { class: 'stack' }, head, controls(row, p),
+        el('p', {}, `Vira Tarefa de apoio (CAT-87)${p.epic ? ` com pai ${p.epic}` : ' sem épico'}, saindo de ${p.parent ?? '—'}. Subtarefas novas em Em Execução.`),
         el('p', { class: 'muted' }, `Status ${p.status} · ${hours(p.mineMin)} seus para mover`, p.othersMin ? el('span', { class: 'tk-note' }, ` · ${hours(p.othersMin)} de outras pessoas ficam na agrupadora`) : ''),
         el('table', { class: 'items' },
           el('thead', {}, el('tr', {}, el('th', {}, 'Subtarefa'), el('th', {}, 'Horas'), el('th', {}, 'Apontamentos'), el('th', {}, 'Período'))),
@@ -157,7 +159,7 @@ function renderDialog() {
             el('td', {}, x.from === x.to ? br(x.from) : `${br(x.from)} a ${br(x.to)}`))))));
     }));
   go.disabled = sp.busy || !ok.length;
-  go.textContent = sp.busy ? 'Aguarde…' : ok.length ? `Quebrar ${ok.length} ${ok.length === 1 ? 'tarefa' : 'tarefas'}` : 'Confirmar';
+  go.textContent = sp.busy ? 'Aguarde (a conversão leva alguns segundos por subtarefa)…' : ok.length ? `Quebrar ${ok.length} ${ok.length === 1 ? 'subtarefa' : 'subtarefas'}` : 'Confirmar';
 }
 
 async function confirmSplit() {

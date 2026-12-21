@@ -138,6 +138,8 @@ function adminDataset(me) {
       ],
       'SIJUD-1': [wl(20, mon, '14:00', 0.5, 'Atendimento ao usuário'), wl(21, shift(mon, 2), '09:07', 1 / 3, 'Batida de timer (20m às 09:07)')],
       'QSENSE-4085': [wl(30, shift(mon, 1), '08:00', 2, 'Diagnóstico inicial')],
+      // Quebra de atividade: subtarefa com muitas horas.
+      'QSENSE-6001': [wl(40, shift(prevMon, -7), '08:00', 4, 'Análise das fontes'), wl(41, shift(prevMon, -6), '08:00', 5, 'Mapeamento das tabelas'), wl(42, shift(prevMon, -5), '08:00', 3, 'Revisão dos indicadores'), wl(43, shift(prevMon, -4), '13:00', 2, 'Ajustes finais')],
       'QSENSE-5100': [wl(31, shift(mon, 1), '10:00', 1, 'Levantamento (tarefa sem Tamanho)')],
       'QSENSE-4058': [
         wl(5, prevMon, '13:00', 4, 'Ajustes no script de carga'),
@@ -174,7 +176,7 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
   const TYPE_ID = { 1: '10000', 0: '10002', '-1': '10010' };
   const withCat = (name) => ({ name, statusCategory: { key: CATS[name] ?? 'indeterminate' } });
   const view = (i) => ({ ...i, fields: { ...i.fields, project: i.fields.project ?? { key: i.key.split('-')[0] },
-    issuetype: { ...i.fields.issuetype, id: TYPE_ID[i.fields.issuetype?.hierarchyLevel ?? 0] }, status: withCat(i.fields.status?.name) } });
+    issuetype: { ...i.fields.issuetype, id: TYPE_ID[i.fields.issuetype?.hierarchyLevel ?? 0], subtask: i.fields.issuetype?.hierarchyLevel === -1 }, status: withCat(i.fields.status?.name) } });
   const seconds = (ts) => (Number(ts.match(/(\d+)h/)?.[1] ?? 0) * 60 + Number(ts.match(/(\d+)m/)?.[1] ?? 0)) * 60;
   const startedMs = (s) => Date.parse(s.replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
 
@@ -209,9 +211,9 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
           const keys = jql.match(/parent in \(([^)]*)\)/)[1].split(',').map((s) => s.trim());
           found = [...issues.values()].filter((i) => keys.includes(i.fields.parent?.key));
           if (body.fields?.includes('parent')) return ok({ issues: found.map(view), isLast: true });
-        } else if (jql.startsWith('project = QSENSE AND issuetype = 10002 AND assignee')) {
-          // Quebra de atividade: tarefas de apoio do usuário em qualquer status, com as horas apontadas.
-          return ok({ issues: [...issues.values()].filter((i) => i.key.startsWith('QSENSE-') && (i.fields.issuetype?.hierarchyLevel ?? 0) === 0 && i.fields.assignee?.accountId === me)
+        } else if (jql.startsWith('project = QSENSE AND issuetype in subTaskIssueTypes() AND assignee')) {
+          // Quebra de atividade: subtarefas do usuário em qualquer status, com as horas apontadas.
+          return ok({ issues: [...issues.values()].filter((i) => i.key.startsWith('QSENSE-') && i.fields.issuetype?.hierarchyLevel === -1 && i.fields.assignee?.accountId === me)
             .map((i) => view({ ...i, fields: { ...i.fields, timespent: (worklogs[i.key] ?? []).reduce((s, w) => s + w.timeSpentSeconds, 0) || i.fields.timespent || 0 } })), isLast: true });
         } else if (jql.startsWith('project = QSENSE')) {
           const keys = jql.match(/parent in \(([^)]*)\)/)[1].split(',').map((s) => s.trim());
@@ -249,6 +251,10 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
         await sleep(300);
         const i = issues.get(em[1]);
         if (!i) return { status: 404, ok: false, data: { errorMessages: ['Tarefa não encontrada'] } };
+        if (body.fields?.parent) {
+          if (!issues.get(body.fields.parent.key)) return { status: 400, ok: false, data: { errorMessages: ['Pai inválido (simulado)'] } };
+          i.fields.parent = { key: body.fields.parent.key };
+        }
         if (body.fields?.customfield_10300) {
           const opt = SIZE_OPTIONS.find((o) => o.id === body.fields.customfield_10300.id);
           if (!opt) return { status: 400, ok: false, data: { errorMessages: ['Valor inválido (simulado)'] } };
@@ -272,8 +278,17 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
         const issue = issues.get(m0[1]);
         if (!issue) return { status: 404, ok: false, data: { errorMessages: ['Issue não encontrada (simulado)'] } };
         const subtasks = [...issues.values()].filter((i) => i.fields.parent?.key === issue.key).map((i) => ({ key: i.key, fields: { status: i.fields.status } }));
-        return ok({ key: issue.key, fields: { ...issue.fields, subtasks } });
+        return ok({ key: issue.key, fields: { ...view(issue).fields, subtasks } });
       }
+      // Quebra de atividade: "Mover" do Jira (subtarefa → Tarefa de apoio, mesma chave), assíncrono.
+      if (path === '/rest/api/3/bulk/issues/move' && method === 'POST') {
+        if (!body.sendBulkNotification) return { status: 403, ok: false, data: { errors: [{ message: 'Você não tem as permissões necessárias para desabilitar notificações de e-mail em massa para esta operação.' }] } };
+        const [[target, src]] = Object.entries(body.targetToSourcesMapping);
+        if (target.split(',').length > 2) return { status: 400, ok: false, data: { errors: [{ message: 'Pai fora do projeto (simulado)' }] } };
+        for (const k of src.issueIdsOrKeys) { const i = issues.get(k); if (i) { i.fields.issuetype = { name: 'Tarefa de apoio', hierarchyLevel: 0 }; delete i.fields.parent; } }
+        return ok({ taskId: '7001' }, 201);
+      }
+      if (path.startsWith('/rest/api/3/bulk/queue/')) return ok({ status: 'COMPLETE', failedAccessibleIssues: {}, processedAccessibleIssues: [1] });
       if (path === '/rest/api/3/issue/bulkfetch') return ok({ issues: body.issueIdsOrKeys.map((k) => issues.get(k)).filter(Boolean).map((i) => (body.fields?.includes('parent') ? view(i) : i)), issueErrors: [] });
       if ((m0 = path.match(/^\/rest\/api\/3\/project\/([^/]+)\/statuses$/))) {
         const all = ['Aberto', 'Aguardando Execução', 'Em Execução', 'Concluído', 'Cancelado'];

@@ -49,15 +49,15 @@
         <span class="spacer"></span>
         <button id="btnPreview" class="primary" disabled>Ver prévia</button>
       </div>
-      <p class="help">Tarefas de apoio do QSENSE atribuídas a você, em qualquer status, com pelo menos as horas mínimas apontadas (agrupadoras ficam de fora). Para cada tarefa marcada, o app cria as subtarefas embaixo dela (mesmo CAT e Tamanho, se você não trocar na prévia), move os seus apontamentos para elas em ordem de data, sem partir nenhum, transforma a tarefa em agrupadora (CAT-87) e deixa as subtarefas no status da original. Apontamentos de outras pessoas ficam na agrupadora. Nada muda antes de você confirmar a prévia.</p>
-      <div id="truncatedNote" class="banner" hidden>Mostrando só as primeiras 1000 tarefas de apoio.</div>
+      <p class="help">Subtarefas do QSENSE atribuídas a você, em qualquer status, com pelo menos as horas mínimas apontadas. Para cada subtarefa marcada, o app a converte em Tarefa de apoio (mesma chave), coloca como pai o épico da agrupadora atual, troca o CAT para CAT-87 (agrupadora), cria embaixo dela as subtarefas novas com o CAT e o Tamanho antigos (ou os escolhidos na prévia) já em Em Execução e move os seus apontamentos para elas em ordem de data, sem partir nenhum. Apontamentos de outras pessoas ficam na agrupadora. O Jira envia as notificações dessas mudanças. Nada muda antes de você confirmar a prévia.</p>
+      <div id="truncatedNote" class="banner" hidden>Mostrando só as primeiras 1000 subtarefas.</div>
       <div id="errorBox" class="error" hidden></div>
       <div class="grid-wrap">
         <table class="items">
           <thead>
-            <tr><th><input type="checkbox" id="checkAll" aria-label="Marcar todas"></th><th>Chave</th><th>Resumo</th><th>Status</th><th>CAT</th><th>Tamanho</th><th>Horas</th></tr>
+            <tr><th><input type="checkbox" id="checkAll" aria-label="Marcar todas"></th><th>Chave</th><th>Resumo</th><th>Status</th><th>Agrupadora atual</th><th>Épico</th><th>CAT</th><th>Tamanho</th><th>Horas</th></tr>
           </thead>
-          <tbody id="items"><tr><td colspan="7" class="muted">Informe as horas mínimas e clique em Buscar.</td></tr></tbody>
+          <tbody id="items"><tr><td colspan="9" class="muted">Informe as horas mínimas e clique em Buscar.</td></tr></tbody>
         </table>
       </div>
     </section>
