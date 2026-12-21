@@ -3,7 +3,12 @@
 const $ = (id) => document.getElementById(id);
 const PREFS = 'quebra.filtros';
 const SIZES = ['P', 'M', 'G', 'Hora'];
-const state = { items: [], picked: new Set(), loading: false };
+const state = { items: [], picked: new Set(), loading: false, hidden: new Set() };
+// Filtro de status: os marcados saem da lista (e da seleção); o resto aparece.
+const visible = () => state.items.filter((i) => !state.hidden.has(i.status));
+function savePrefs() {
+  try { localStorage.setItem(PREFS, JSON.stringify({ minHours: $('minHours').value, parts: $('parts').value, hiddenStatus: [...state.hidden] })); } catch { /* sem armazenamento */ }
+}
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -51,14 +56,33 @@ async function search() {
   }
 }
 
+function renderStatusFilter() {
+  const statuses = [...new Set([...state.items.map((i) => i.status), ...state.hidden])].filter(Boolean).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  $('statusFilter').hidden = !statuses.length;
+  $('statusBoxes').replaceChildren(...statuses.map((s) => {
+    const n = state.items.filter((i) => i.status === s).length;
+    const box = el('input', { type: 'checkbox', checked: state.hidden.has(s) });
+    box.addEventListener('change', () => {
+      if (box.checked) state.hidden.add(s); else state.hidden.delete(s);
+      savePrefs();
+      render();
+    });
+    return el('label', { class: 'inline' }, box, ` ${s} (${n})`);
+  }));
+}
+
 function render() {
-  $('count').textContent = state.loading ? '' : `${state.items.length} ${state.items.length === 1 ? 'subtarefa' : 'subtarefas'}`;
-  if (!state.items.length) {
-    $('items').replaceChildren(el('tr', {}, el('td', { colSpan: 9, class: 'muted' }, 'Nenhuma subtarefa com essas horas.')));
+  renderStatusFilter();
+  for (const k of [...state.picked]) if (!visible().some((i) => i.key === k)) state.picked.delete(k);
+  const list = visible();
+  const hiddenCount = state.items.length - list.length;
+  $('count').textContent = state.loading ? '' : `${list.length} ${list.length === 1 ? 'subtarefa' : 'subtarefas'}${hiddenCount ? ` (${hiddenCount} oculta${hiddenCount === 1 ? '' : 's'} pelo filtro de status)` : ''}`;
+  if (!list.length) {
+    $('items').replaceChildren(el('tr', {}, el('td', { colSpan: 9, class: 'muted' }, state.items.length ? 'Todas as subtarefas encontradas estão ocultas pelo filtro de status.' : 'Nenhuma subtarefa com essas horas.')));
     renderPicked();
     return;
   }
-  $('items').replaceChildren(...state.items.map((i) => {
+  $('items').replaceChildren(...list.map((i) => {
     const box = el('input', { type: 'checkbox', checked: state.picked.has(i.key), ariaLabel: `Marcar ${i.key}` });
     box.addEventListener('change', () => { if (box.checked) state.picked.add(i.key); else state.picked.delete(i.key); renderPicked(); });
     return el('tr', {},
@@ -73,7 +97,7 @@ function renderPicked() {
   const n = state.picked.size;
   $('picked').textContent = n ? `${n} ${n === 1 ? 'subtarefa marcada' : 'subtarefas marcadas'}.` : 'Nenhuma subtarefa marcada.';
   $('btnPreview').disabled = !n;
-  $('checkAll').checked = n > 0 && n === state.items.length;
+  $('checkAll').checked = n > 0 && n === visible().length;
 }
 
 // ---------- prévia e quebra ----------
@@ -190,13 +214,14 @@ async function init() {
     const saved = JSON.parse(localStorage.getItem(PREFS) ?? '{}');
     if (saved.minHours) $('minHours').value = saved.minHours;
     if (saved.parts) $('parts').value = saved.parts;
+    if (Array.isArray(saved.hiddenStatus)) state.hidden = new Set(saved.hiddenStatus.filter((s) => typeof s === 'string'));
   } catch { /* sem armazenamento */ }
-  const save = () => { try { localStorage.setItem(PREFS, JSON.stringify({ minHours: $('minHours').value, parts: $('parts').value })); } catch { /* sem armazenamento */ } };
+  const save = savePrefs;
   $('minHours').addEventListener('change', save);
   $('parts').addEventListener('change', save);
   $('btnSearch').addEventListener('click', search);
   $('checkAll').addEventListener('change', () => {
-    if ($('checkAll').checked) state.items.forEach((i) => state.picked.add(i.key)); else state.picked.clear();
+    if ($('checkAll').checked) visible().forEach((i) => state.picked.add(i.key)); else state.picked.clear();
     render();
   });
   $('btnPreview').addEventListener('click', openPreview);

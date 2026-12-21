@@ -44,6 +44,10 @@
         <label class="inline">Subtarefas por tarefa <input type="number" id="parts" min="2" max="20" step="1" value="4"></label>
         <button id="btnSearch">Buscar</button>
       </div>
+      <div id="statusFilter" class="actions" hidden>
+        <span class="muted" title="Marque os status que não devem aparecer; a lista traz todos os outros.">Ocultar status:</span>
+        <span id="statusBoxes" class="actions"></span>
+      </div>
       <div class="actions">
         <span id="picked" class="muted">Nenhuma tarefa marcada.</span>
         <span class="spacer"></span>
