@@ -3,6 +3,7 @@
 // período para abrir "Apontar horas" com ele. Texto do Jira só por textContent.
 import { parseDuration, formatDuration, periodIndicators, businessDays, DEFAULT_SCHEDULE } from '/lib/time.js';
 import { createCalendar } from './calendar.js';
+import { createUpdater, fmtMoment } from './updater.js';
 import { openDayPanel } from './daypanel.js';
 
 const $ = (id) => document.getElementById(id);
@@ -121,10 +122,12 @@ let ustSeq = 0;
 let ustKey = '';
 const fmtUst = (n) => String(n).replace('.', ',');
 
+// quiet: recalcula sem limpar a tela (auto=1: o servidor relê só as tarefas que mudaram); se falhar,
+// mantém os números e avisa na contagem. Devolve false quando outra leitura tomou o lugar desta.
 async function loadUst(force = false, quiet = false) {
-  if (!lastShown) return;
+  if (!lastShown) return false;
   const key = `${lastShown.from}|${lastShown.to}`;
-  if (key === ustKey && !force) return;
+  if (key === ustKey && !force) return false;
   ustKey = key;
   const seq = ++ustSeq;
   if (!quiet) {
@@ -132,11 +135,16 @@ async function loadUst(force = false, quiet = false) {
     $('ustInfo').replaceChildren();
   }
   try {
-    const r = await api(`/api/worklog/ust?from=${lastShown.from}&to=${lastShown.to}`);
-    if (seq === ustSeq) renderUst(r);
+    const r = await api(`/api/worklog/ust?from=${lastShown.from}&to=${lastShown.to}${quiet ? '&auto=1' : ''}`);
+    if (seq !== ustSeq) return false;
+    renderUst(r);
+    ustSync.done();
   } catch (e) {
-    if (seq === ustSeq) { ustKey = ''; $('ustKpis').replaceChildren(); $('ustInfo').replaceChildren(el('span', { class: 'bad' }, `UST: ${e.message}`)); }
+    if (seq !== ustSeq) return false;
+    ustSync.done(e.message);
+    if (!quiet) { ustKey = ''; $('ustKpis').replaceChildren(); $('ustInfo').replaceChildren(el('span', { class: 'bad' }, `UST: ${e.message}`)); }
   }
+  return false; // a contagem já foi reiniciada aqui
 }
 
 function renderUst(r) {
@@ -170,12 +178,34 @@ function renderUst(r) {
   ].filter(Boolean));
 }
 
+// ---------- última atualização e contagem regressiva ----------
+const duration = (s) => (s >= 60 ? `${Math.floor(s / 60)}min ${String(s % 60).padStart(2, '0')}s` : `${s} s`);
+function showSync(id, { phase, last, left, error }) {
+  const box = $(id);
+  const [, main, sub] = box.children;
+  const set = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  set(main, phase === 'running' ? 'Atualizando…' : phase === 'paused' ? 'Pausada' : error ? `Nova tentativa: ${duration(left)}` : `Próxima em ${duration(left)}`);
+  set(sub, `${error ? 'Falhou. ' : ''}${last ? `Atualizado ${fmtMoment(last)}` : 'Ainda não atualizado'}`);
+  box.classList.toggle('bad', Boolean(error));
+  box.title = error || (phase === 'paused' ? 'Pausada enquanto o painel do dia estiver aberto.' : '');
+}
+const syncPaused = () => document.hidden || $('dayPanel').open;
+const calSync = createUpdater({ read: () => calendar.refresh(), show: (s) => showSync('syncHours', s), every: 10000, retry: 60000, paused: syncPaused });
+const ustSync = createUpdater({ read: () => loadUst(true, true), show: (s) => showSync('syncUst', s), every: 60000, retry: 60000, paused: syncPaused });
+function startSync() {
+  $('sync').hidden = false;
+  for (const s of [calSync, ustSync]) s.start();
+  document.addEventListener('visibilitychange', () => { for (const s of [calSync, ustSync]) s.beat(); });
+  $('dayPanel').addEventListener('close', () => { for (const s of [calSync, ustSync]) s.beat(); });
+}
+
 function setupCalendar() {
   calendar = createCalendar({
-    els: { body: $('calBody'), label: $('calLabel'), error: $('calError'), updated: $('calUpdated'), prev: $('calPrev'), next: $('calNext'), today: $('calToday'), use: $('calUse'), showWeekends: $('calWeekends'), showHolidays: $('calHolidays'), closingOpts: $('calClosingOpts'), closeStart: $('calCloseStart'), closeEnd: $('calCloseEnd'), views: [...document.querySelectorAll('#calPanel [data-view]')] },
+    els: { body: $('calBody'), label: $('calLabel'), error: $('calError'), prev: $('calPrev'), next: $('calNext'), today: $('calToday'), use: $('calUse'), showWeekends: $('calWeekends'), showHolidays: $('calHolidays'), closingOpts: $('calClosingOpts'), closeStart: $('calCloseStart'), closeEnd: $('calCloseEnd'), views: [...document.querySelectorAll('#calPanel [data-view]')] },
     getLimit: dailyLimit,
     getPeriod: () => ({ from: sel.from, to: sel.to }),
     canRefresh: () => !$('dayPanel').open,
+    onLoaded: (error) => calSync.done(error),
     // Batidas mudaram no mesmo período (salvas aqui ou no Jira): recalcula a UST sem limpar a tela.
     onChange: (shown) => {
       const sameRange = lastShown?.from === shown.from && lastShown?.to === shown.to;
@@ -229,7 +259,7 @@ async function init() {
   $('selGo').addEventListener('click', () => { if (sel.from) location.assign(apontarUrl(sel.from, sel.to)); });
   $('selClear').addEventListener('click', () => { sel.from = ''; sel.to = ''; renderSel(); calendar.render(); });
   if (config.tokenConfigured) await Promise.all([loadTasks(), loadCatalog(), calendar.load()]);
-  if (config.tokenConfigured) calendar.autoRefresh();
+  if (config.tokenConfigured) startSync();
 }
 
 init();

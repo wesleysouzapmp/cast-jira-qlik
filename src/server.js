@@ -516,7 +516,7 @@ function registerWorklogRoutes(app, { audit, catalog, users }) {
     const to = checkDate(req.query.to, 'Data final');
     const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000 + 1;
     if (days < 1 || days > 400) throw new BadRequest('Período de UST: de 1 a 400 dias.');
-    return ctx.worklogService.ustSummary({ from, to, catalog: catalog?.get().items ?? [] });
+    return ctx.worklogService.ustSummary({ from, to, catalog: catalog?.get().items ?? [], reuse: req.query.auto === '1' });
   }));
 
   // Tamanhos e UST: análise das tarefas e troca do campo Tamanho em lote (escolha do usuário).

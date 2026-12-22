@@ -50,7 +50,8 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
   }
 
   // catalog: itens { cat, size, ust } do catálogo de UST.
-  async function summary({ from, to, catalog }) {
+  // reuse: atualização automática (reaproveita os apontamentos das tarefas que não mudaram).
+  async function summary({ from, to, catalog, reuse = false }) {
     const empty = () => ({ ust: 0, tasks: [] });
     const base = { from, to, sizeField: null, concluded: empty(), inProgress: empty(), problems: [] };
     if (!catalog.length) return { ...base, error: 'O catálogo de UST está vazio: o administrador precisa importar a planilha na tela Catálogo.' };
@@ -72,7 +73,7 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
     const loadMinutes = async () => {
       if (!minutesBy) {
         minutesBy = new Map();
-        for (const w of await myWorklogs(from, to)) minutesBy.set(w.issueKey, (minutesBy.get(w.issueKey) ?? 0) + w.minutes);
+        for (const w of await myWorklogs(from, to, reuse)) minutesBy.set(w.issueKey, (minutesBy.get(w.issueKey) ?? 0) + w.minutes);
       }
       return minutesBy;
     };

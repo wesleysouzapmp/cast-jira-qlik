@@ -37,6 +37,10 @@
   <main class="page stack" id="painelMain">
     <section class="panel" id="kpiPanel">
       <div class="actions"><h1>Indicadores</h1><span id="kpiPeriod" class="muted"></span></div>
+      <div id="sync" class="sync" hidden>
+        <div id="syncHours"><span class="sync-label">Atualização: calendário e horas</span><strong></strong><span class="sync-last"></span></div>
+        <div id="syncUst"><span class="sync-label">Atualização: UST</span><strong></strong><span class="sync-last"></span></div>
+      </div>
       <div id="kpis" class="kpis"><p class="muted">Carregando…</p></div>
       <div id="ustKpis" class="kpis ust"></div>
       <div id="ustInfo" class="help"></div>
@@ -65,7 +69,7 @@
         <span class="spacer"></span>
         <button id="calUse" title="Abre Apontar horas com o período exibido no calendário">Apontar no período exibido</button>
       </div>
-      <p class="help" title="Seus apontamentos no Jira (os mesmos do My Work Overview do Clockwork).">Clique num dia para ajustar as batidas; Shift+clique marca um período. Horas do dia: <span class="heat-legend">0h <i class="l0"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i> limite</span>; o selo <span class="over-tag">+1h</span> = acima do limite. <span id="calUpdated" class="cal-updated"></span></p>
+      <p class="help" title="Seus apontamentos no Jira (os mesmos do My Work Overview do Clockwork).">Clique num dia para ajustar as batidas; Shift+clique marca um período. Horas do dia: <span class="heat-legend">0h <i class="l0"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i> limite</span>; o selo <span class="over-tag">+1h</span> = acima do limite.</p>
       <div id="selBar" class="actions sel-bar" hidden>
         <span>Período marcado: <strong id="selText"></strong></span>
         <button id="selGo" class="primary">Apontar neste período</button>

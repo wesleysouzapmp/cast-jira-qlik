@@ -393,7 +393,14 @@ input.comment { width: 100%; min-width: 260px; }
 .over-tag { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--over-bg); color: var(--over); font: 500 11px/16px var(--mono); }
 .legend { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px; line-height: 18px; background: var(--hover); }
 .cal-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
-.cal-updated { float: right; font-variant-numeric: tabular-nums; }
+/* Última atualização e contagem regressiva, em destaque no topo dos indicadores. */
+.sync { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0 16px; }
+.sync[hidden] { display: none; }
+.sync > div { flex: 1 1 190px; display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; font-variant-numeric: tabular-nums; }
+.sync > div.bad { border-left-color: var(--err); }
+.sync strong { font-size: 18px; line-height: 24px; color: var(--text); }
+.sync > div.bad strong { color: var(--err); }
+.sync-label, .sync-last { font-size: 12px; color: var(--muted); }
 .cal-head { font-size: 12px; color: var(--faint); padding: 4px 10px; }
 .cal-day { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-height: 92px; height: auto; padding: 8px 10px; text-align: left; white-space: normal; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 12px; line-height: 16px; overflow: hidden; font-variant-numeric: tabular-nums; }
 .cal-day:hover:not(:disabled) { background: var(--panel); border-color: var(--border-strong); }

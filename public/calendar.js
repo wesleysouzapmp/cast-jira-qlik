@@ -9,8 +9,6 @@ const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'jul
 const DAY_START = 7 * 60; // régua da semana: 07:00–19:00
 const DAY_END = 19 * 60;
 const OPTS_KEY = 'apontar.calendar';
-const REFRESH_MS = 10000; // atualização automática
-const RETRY_MS = 60000; // depois de uma falha
 // Tela larga: indicadores e calendário cabem numa tela só (mesma condição do style.css).
 const FIT = window.matchMedia('(min-width: 1600px) and (min-height: 640px)');
 
@@ -45,7 +43,7 @@ function saveOpts(o) { try { localStorage.setItem(OPTS_KEY, JSON.stringify(o)); 
 
 // onChange({ from, to, entries, holidays }) é chamado a cada render com dados carregados:
 // período inteiro da visão (semana de segunda a domingo), batidas e feriados (Set de datas).
-export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, onChange = () => {}, canRefresh = () => true }) {
+export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, onChange = () => {}, onLoaded = () => {}, canRefresh = () => true }) {
   const st = { view: 'month', anchor: todayIso(), closingRef: '', entries: [], loadedKey: '', loading: false, seq: 0, shownDay: '', chips: 3, opts: loadOpts(), holidays: new Map(), holidayYears: new Set() };
   els.showWeekends.checked = st.opts.showWeekends;
   els.showHolidays.checked = st.opts.showHolidays;
@@ -271,11 +269,12 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
       if (seq !== st.seq) return;
       st.entries = json.entries;
       st.loadedKey = key;
-      showUpdated();
+      onLoaded('');
     } catch (e) {
       if (seq !== st.seq) return;
       els.error.textContent = `Não foi possível carregar os apontamentos: ${e.message}`;
       els.error.hidden = false;
+      onLoaded(e.message);
     } finally {
       if (seq === st.seq) {
         st.loading = false;
@@ -285,48 +284,22 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
   }
 
   // ---------- atualização automática ----------
-  function showUpdated(error = '') {
-    els.updated.textContent = error ? 'Falha ao atualizar; nova tentativa em 1 min' : `Atualizado às ${new Date().toLocaleTimeString('pt-BR')}`;
-    els.updated.classList.toggle('bad', Boolean(error));
-    els.updated.title = error || 'Atualiza sozinho a cada 10 segundos enquanto esta aba estiver visível.';
-  }
-
-  // Busca de novo o período exibido sem mexer na tela; só redesenha se algo mudou.
-  // Devolve false quando a leitura falhou.
+  // Busca de novo o período exibido sem mexer na tela; só redesenha se algo mudou. Devolve false quando
+  // não leu (carga em andamento, período trocado ou painel do dia aberto no meio) e lança erro se falhar.
   async function refresh() {
+    if (st.loading) return false;
     const key = rangeKey();
-    if (document.hidden || st.loading || key !== st.loadedKey || !canRefresh()) return true;
+    if (key !== st.loadedKey) { await load(true); return false; } // a carga do período tinha falhado
     const seq = st.seq;
     const { from, to } = range();
-    try {
-      const res = await fetch(`/api/worklog/calendar?from=${from}&to=${to}&auto=1`);
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      if (seq !== st.seq || key !== rangeKey() || !canRefresh()) return true;
-      const changed = JSON.stringify(json.entries) !== JSON.stringify(st.entries);
-      st.entries = json.entries;
-      showUpdated();
-      if (changed || st.shownDay !== todayIso()) render();
-      return true;
-    } catch (e) {
-      if (seq === st.seq) showUpdated(e.message);
-      return false;
-    }
-  }
-
-  let timer = null;
-  let running = false;
-  async function tick() {
-    clearTimeout(timer);
-    if (running) return;
-    running = true;
-    const ok = await refresh();
-    running = false;
-    timer = setTimeout(tick, ok ? REFRESH_MS : RETRY_MS);
-  }
-  function autoRefresh() {
-    timer = setTimeout(tick, REFRESH_MS);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+    const res = await fetch(`/api/worklog/calendar?from=${from}&to=${to}&auto=1`);
+    const json = await res.json().catch(() => ({}));
+    if (seq !== st.seq || key !== rangeKey() || !canRefresh()) return false;
+    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+    const changed = JSON.stringify(json.entries) !== JSON.stringify(st.entries);
+    st.entries = json.entries;
+    if (changed || st.shownDay !== todayIso()) render();
+    return true;
   }
 
   // Mudou a altura disponível: redesenha só se a quantidade de tarefas por dia mudar.
@@ -385,5 +358,5 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
   els.showWeekends.addEventListener('change', () => { st.opts.showWeekends = els.showWeekends.checked; saveOpts(st.opts); render(); });
   els.showHolidays.addEventListener('change', () => { st.opts.showHolidays = els.showHolidays.checked; saveOpts(st.opts); render(); });
 
-  return { load, reload: () => load(true), render, autoRefresh, entriesOf: (date) => byDay().get(date) ?? [] };
+  return { load, reload: () => load(true), render, refresh, entriesOf: (date) => byDay().get(date) ?? [] };
 }

@@ -606,6 +606,6 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
     return run;
   }
 
-  const ust = createUstCalculator({ client, baseUrl, myWorklogs: (from, to) => myWorklogs(from, to) });
+  const ust = createUstCalculator({ client, baseUrl, myWorklogs: (from, to, reuse) => (reuse ? calendar(from, to, { reuse }) : myWorklogs(from, to)) });
   return { aiEnabled: Boolean(ai?.enabled), holidaysBetween: (from, to) => holidays.between(from, to), listTasks, describe, myWorklogs, calendar, busy, preview, aiComments, submit, batch, autoLog, findBySummary, completeIssues, ustSummary: ust.summary, sizeAnalysis: ust.sizeAnalysis, changeSizes: ust.changeSizes };
 }

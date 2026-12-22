@@ -68,3 +68,23 @@ test('apontamento gravado pelo app e apagado no Jira some do calendário', async
   clock.t += 3 * 60000;
   assert.deepEqual(ids(await cal(true)), ['1', '2']);
 });
+
+test('UST da atualização automática não relê apontamentos sem mudança', async () => {
+  const { cal, svc, jira } = setup();
+  const original = jira.client.call.bind(jira.client);
+  const open = { key: 'QSENSE-1', fields: { summary: 'x', status: { name: 'Em Execução' }, customfield_10104: { child: { value: 'CAT-105 - X' } }, customfield_10200: { value: 'P' } } };
+  jira.client.call = async (req) => {
+    if (req.path === '/rest/api/3/field') return { ok: true, status: 200, data: [{ id: 'customfield_10200', name: 'Tamanho', custom: true }] };
+    if (req.body?.jql?.includes('cf[')) return { ok: true, status: 200, data: { issues: req.body.jql.includes('!= Done') ? [open] : [], isLast: true } };
+    return original(req);
+  };
+  await cal(false);
+  const reads = async (reuse) => {
+    const n = jira.calls.length;
+    const r = await svc.ustSummary({ from: '2026-11-09', to: '2026-11-10', catalog: [{ cat: 'CAT-105', size: 'P', ust: 1 }], reuse });
+    assert.equal(r.inProgress.ust, 1);
+    return jira.calls.slice(n).filter((c) => c.method === 'GET' && /\/worklog$/.test(c.path)).length;
+  };
+  assert.equal(await reads(true), 0);
+  assert.equal(await reads(false), 2);
+});
