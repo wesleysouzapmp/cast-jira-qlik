@@ -25,7 +25,7 @@ const wlog = (id, started, minutes, author = ME, text = `c${id}`) => ({ id: Stri
   comment: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] } });
 const WLS = () => ({ 'QSENSE-4188': [wlog(1, '2026-12-01T08:00:00.000-0300', 120), wlog(2, '2026-12-02T08:00:00.000-0300', 120), wlog(3, '2026-12-03T08:00:00.000-0300', 120), wlog(4, '2026-12-04T08:00:00.000-0300', 120), wlog(9, '2026-12-04T10:00:00.000-0300', 60, 'outra')] });
 
-function setup({ issues = base(), worklogs = WLS(), failSubtaskAt = 0, failDelete = [], failMove = false, failParent = false, changelog = {} } = {}) {
+function setup({ issues = base(), worklogs = WLS(), failSubtaskAt = 0, failDelete = [], failMove = false, failParent = false, failWorklogFor = [], changelog = {} } = {}) {
   const byKey = new Map(issues.map((i) => [i.key, structuredClone(i)]));
   // Como o Jira: o campo subtasks lista os filhos (subtarefas) de cada item.
   const withSubs = (i) => ({ ...i, fields: { ...i.fields, subtasks: [...byKey.values()].filter((x) => x.fields.parent?.key === i.key && x.fields.issuetype.subtask).map((x) => ({ key: x.key })) } });
@@ -55,6 +55,7 @@ function setup({ issues = base(), worklogs = WLS(), failSubtaskAt = 0, failDelet
       if ((m = path.match(/^\/rest\/api\/3\/bulk\/queue\/(\d+)$/))) return ok(tasks.get(m[1]));
       if ((m = path.match(/^\/rest\/api\/3\/issue\/([^/]+)\/worklog$/))) {
         if (method === 'GET') return ok({ worklogs: wls[m[1]] ?? [], total: (wls[m[1]] ?? []).length });
+        if (failWorklogFor.includes(m[1])) return { ok: false, status: 400, data: { errorMessages: ['apontamento recusado (simulado)'] } };
         const w = { id: String(nextWl++), started: body.started, timeSpentSeconds: body.timeSpentSeconds, comment: body.comment, author: { accountId: ME } };
         (wls[m[1]] ??= []).push(w);
         return ok(w, 201);
@@ -111,13 +112,14 @@ test('prévia: épico, partes, minutos de outras pessoas e erro de quantidade', 
     ['Item QSENSE-4188 - parte 1/2', 240, 2, '2026-12-01', '2026-12-02'],
     ['Item QSENSE-4188 - parte 2/2', 240, 2, '2026-12-03', '2026-12-04'],
   ]);
-  assert.match((await s.svc.preview({ items: [{ key: 'QSENSE-4188', parts: 5 }] })).items[0].error, /até 4 subtarefas/);
+  assert.equal(p.cut, false);
+  assert.match((await s.svc.preview({ items: [{ key: 'QSENSE-4188', parts: 20, cat: 'CAT-1' }] })).items[0].summary, /4188/);
   assert.equal(writes(s.calls).length, 0);
 });
 
-test('prévia recusa o que não é subtarefa', async () => {
+test('prévia recusa a tarefa de apoio (CAT-87)', async () => {
   const s = setup();
-  assert.match((await s.svc.preview({ items: [{ key: 'QSENSE-4186', parts: 2 }] })).items[0].error, /não é uma subtarefa/);
+  assert.match((await s.svc.preview({ items: [{ key: 'QSENSE-4186', parts: 2 }] })).items[0].error, /CAT-87/);
 });
 
 test('gravação: converte, põe o épico, vira agrupadora, cria em Em Execução e move os apontamentos', async () => {
@@ -226,9 +228,47 @@ test('retomada sem CAT no histórico pede o CAT', async () => {
   assert.equal(ok.items[0].cat, 'CAT-164');
 });
 
-test('Tarefa de apoio comum (nunca foi subtarefa) não entra', async () => {
-  const s = setup({ issues: [...base(), issue('QSENSE-4400', TASK, { parent: 'BI-2985', catN: 105, hours: 40 })] });
-  assert.deepEqual((await s.svc.candidates({ minHours: 13 })).items.map((i) => i.key), ['QSENSE-4188']);
+// Regra do usuário: só é tarefa de apoio quem tem o CAT-87; sem ele, conta como subtarefa.
+const direct = () => [...base(), issue('QSENSE-4256', TASK, { parent: 'BI-2985', catN: 164, hours: 7.5 })];
+const DIRECT_WL = () => ({ 'QSENSE-4256': [wlog(7, '2026-12-23T07:00:00.000-0300', 450)] });
+
+test('tarefa ligada ao épico sem CAT-87 entra na busca; com CAT-87 não', async () => {
+  const s = setup({ issues: [...direct(), issue('QSENSE-4500', TASK, { parent: 'BI-2985', catN: 87, hours: 50 })] });
+  const r = await s.svc.candidates({ minHours: 7 });
+  assert.deepEqual(r.items.map((i) => i.key), ['QSENSE-4188', 'QSENSE-4256']);
+  assert.deepEqual([r.items[1].direct, r.items[1].resume, r.items[1].epic, r.items[1].cat], [true, false, 'BI-2985', 'CAT-164']);
+});
+
+test('tarefa ligada ao épico: não converte, vira CAT-87 e divide o único apontamento', async () => {
+  const s = setup({ issues: direct(), worklogs: DIRECT_WL() });
+  const p = (await s.svc.preview({ items: [{ key: 'QSENSE-4256', parts: 3 }] })).items[0];
+  assert.deepEqual([p.direct, p.cut, p.parts.map((x) => x.minutes)], [true, true, [150, 150, 150]]);
+  assert.equal(writes(s.calls).length, 0);
+  const out = (await s.svc.run({ items: [{ key: 'QSENSE-4256', parts: 3 }] })).results[0];
+  assert.equal(out.status, 'done', out.errors.join(' | '));
+  assert.equal(s.calls.filter((c) => c.path === '/rest/api/3/bulk/issues/move').length, 0);
+  assert.deepEqual(s.byKey.get('QSENSE-4256').fields[CATF], { id: '1', child: { id: '87' } });
+  assert.deepEqual(s.wls['QSENSE-4256'], []);
+  assert.deepEqual(['100', '101', '102'].map((k) => s.wls['QSENSE-' + k].map((w) => [w.started, w.timeSpentSeconds, w.comment.content[0].content[0].text])), [
+    [['2026-12-23T07:00:00.000-0300', 9000, 'c7']], [['2026-12-23T09:30:00.000-0300', 9000, 'c7']], [['2026-12-23T12:00:00.000-0300', 9000, 'c7']],
+  ]);
+  assert.equal(out.moved, 1);
+});
+
+test('apontamento dividido: se um pedaço falha, desfaz os outros e mantém o original', async () => {
+  const s = setup({ issues: direct(), worklogs: DIRECT_WL(), failWorklogFor: ['QSENSE-102'] });
+  const out = (await s.svc.run({ items: [{ key: 'QSENSE-4256', parts: 3 }] })).results[0];
+  assert.equal(out.status, 'partial');
+  assert.match(out.errors.join(' '), /ficou na original/);
+  assert.deepEqual(s.wls['QSENSE-4256'].map((w) => w.id), ['7']);
+  assert.deepEqual([s.wls['QSENSE-100'], s.wls['QSENSE-101'], out.moved, out.duplicated], [[], [], 0, []]);
+});
+
+test('tarefa ligada ao épico interrompida depois do CAT-87: entra como retomada', async () => {
+  const issues = [...base(), issue('QSENSE-4256', TASK, { parent: 'BI-2985', catN: 87, hours: 7.5 })];
+  const s = setup({ issues, worklogs: DIRECT_WL(), changelog: { 'QSENSE-4256': [CHANGELOG['QSENSE-4188'][1]] } });
+  const i = (await s.svc.candidates({ minHours: 7 })).items.find((x) => x.key === 'QSENSE-4256');
+  assert.deepEqual([i.resume, i.cat], [true, 'CAT-164']);
 });
 
 test('retomada com o CAT já devolvido e sem pai: completa pai, CAT-87 e o resto', async () => {

@@ -44,6 +44,12 @@ são tarefas de apoio). Teste no Jira real (QSENSE-4215) confirmou:
 ## Fora do escopo
 Tarefas de outros projetos, partir apontamentos, renomear a original, MCP.
 
+## Regra do CAT-87 (22/12/2026)
+
+- Definição do usuário: **só é tarefa de apoio quem tem o CAT-87; sem ele, é subtarefa**. A busca traz também as tarefas do tipo Tarefa de apoio com outro CAT (ex.: QSENSE-4256, ligada direto ao épico). Elas não passam pelo Mover: só trocam o CAT.
+- Agrupadora CAT-87 sem subtarefas cujo histórico mostra outro CAT antes conta como quebra interrompida.
+- Com menos apontamentos do que partes, os maiores são divididos em blocos de 15 min, em horários seguidos e com o mesmo comentário. O original só é apagado com todos os pedaços criados; se um falha, os outros são desfeitos.
+
 ## Ajustes após o primeiro uso real (QSENSE-4188)
 
 - O TJMG exige **Descrição** na subtarefa. As subtarefas novas levam "Parte k de n da atividade CHAVE - resumo.".

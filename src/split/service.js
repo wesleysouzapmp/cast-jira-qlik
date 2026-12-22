@@ -1,9 +1,11 @@
 // Tela "Quebra de atividade": acha subtarefas do usuário com muitas horas e, para as escolhidas:
+// (Tarefa de apoio é só quem tem o CAT-87: uma tarefa ligada direto ao épico com outro CAT também conta
+// como subtarefa e pula os passos 1 e 2.)
 //  1. converte a subtarefa em Tarefa de apoio (o "Mover" do Jira: bulk move, assíncrono, mesma chave);
 //  2. põe como pai o épico da agrupadora antiga; 3. troca o Item do Catálogo para CAT-87 (agrupadora);
 //  4. cria N subtarefas com o CAT e o Tamanho antigos e leva todas a Em Execução;
 //  5. move os apontamentos do usuário (o Jira não move: cria na subtarefa com a mesma data, duração e
-//     comentário e apaga na original).
+//     comentário e apaga na original). Com menos apontamentos do que partes, divide os maiores.
 // Conversão recusada: nada mais muda. Notificações ficam ligadas (desligar exige administrador).
 import { JiraError, jiraMessage, isGroupInfo } from '../support/service.js';
 import { QSENSE } from '../support/models.js';
@@ -19,7 +21,7 @@ const BATCH = 100;
 const OFFSET_MS = 3 * 3600 * 1000; // horário de Brasília (-03:00)
 export const MAX_ITEMS = 50;
 const KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
-// Subtarefas e também Tarefas de apoio (para achar conversões interrompidas), já pelo tempo apontado.
+// Subtarefas e tarefas ligadas ao épico (o CAT-87 é separado depois), já pelo tempo apontado.
 const jqlFor = (minHours) => `project = ${QSENSE.projectKey} AND (issuetype in subTaskIssueTypes() OR issuetype = ${QSENSE.issueTypeId}) AND assignee = currentUser() AND timespent >= ${Math.round(minHours * 60)} ORDER BY updated DESC`; // o JQL compara timespent em minutos
 export const NEW_STATUS = 'Em Execução';
 const MOVE_POLLS = 45;
@@ -28,6 +30,12 @@ const MOVE_WAIT_MS = 2000;
 const localDate = (started) => new Date(Date.parse(String(started).replace(/([+-]\d{2})(\d{2})$/, '$1:$2')) - OFFSET_MS).toISOString().slice(0, 10);
 const startedMs = (w) => Date.parse(String(w.started).replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
 const minutesOf = (w) => Math.round((w.timeSpentSeconds ?? 0) / 60);
+// Pedaço de um apontamento dividido: início deslocado e duração em segundos (o resto fica no último).
+function pieceOf(w) {
+  if (!w.cut) return { started: w.started, timeSpentSeconds: w.timeSpentSeconds };
+  const started = `${new Date(startedMs(w) + w.offset * 60000 - OFFSET_MS).toISOString().slice(0, 23)}-0300`;
+  return { started, timeSpentSeconds: w.last ? w.timeSpentSeconds - w.offset * 60 : w.minutes * 60 };
+}
 const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
 const bulkText = (res) => `HTTP ${res.status} ${(res.data?.errors ?? []).map((e) => e?.message ?? '').join(' ') || jiraMessage(res.data)}`.trim();
 // Descrição das subtarefas novas (o TJMG exige descrição na subtarefa).
@@ -124,26 +132,32 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
     const info = supportTaskInfo(i);
     const parent = i.fields?.parent?.key ?? null;
     const type = i.fields?.issuetype ?? {};
-    // Possível conversão interrompida: Tarefa de apoio sem subtarefas (o histórico confirma depois).
-    const loneTask = !type.subtask && String(type.id) === QSENSE.issueTypeId && !(i.fields?.subtasks ?? []).length;
+    const group = isGroupInfo(info);
+    const task = !type.subtask && String(type.id) === QSENSE.issueTypeId;
+    // direct: já é do tipo certo, mas sem o CAT-87 (conta como subtarefa; não precisa converter).
+    const direct = task && !group;
+    // Possível quebra interrompida: agrupadora sem subtarefas, ou tarefa que ficou sem pai (o histórico confirma).
+    const unfinished = task && (group ? !(i.fields?.subtasks ?? []).length : !parent);
     return {
       key: i.key, id: String(i.id ?? ''), url: browse(i.key), summary: i.fields?.summary ?? '', status: i.fields?.status?.name ?? '',
       cat: info?.cat ?? null, catLabel: info?.catLabel ?? '', size: prep.size ? normSize(optionText(i.fields?.[prep.size.id])) : null,
-      timeSpentMin: Math.round((i.fields?.timespent ?? 0) / 60), parent, epic: parent ? epics.get(parent) ?? null : null,
-      group: isGroupInfo(info), subtask: type.subtask === true, loneTask, resume: false,
+      timeSpentMin: Math.round((i.fields?.timespent ?? 0) / 60), parent, epic: task ? parent : parent ? epics.get(parent) ?? null : null,
+      group, subtask: type.subtask === true, direct, unfinished, resume: false,
     };
   }
 
-  // Tarefa sem subtarefas que já foi subtarefa: marca como retomada, com o CAT antigo e o épico.
+  // Quebra interrompida (já foi subtarefa, ou trocou outro CAT pelo CAT-87): marca como retomada, com o
+  // CAT antigo e o épico.
   async function asResume(d) {
     const h = await history(d.key);
-    if (!h.fromSubtask) return false;
+    if (!h.fromSubtask && !(d.group && h.oldCat)) return;
     d.resume = true;
     if (d.group) { d.cat = h.oldCat; d.catLabel = ''; }
     if (d.parent) d.epic = d.parent; // já está embaixo do épico
     else if (h.oldParent) d.epic = (await epicsOf([h.oldParent])).get(h.oldParent) ?? null;
-    return true;
   }
+  // Dá para quebrar: subtarefa ou tarefa sem o CAT-87, ou uma quebra interrompida.
+  const splittable = (d) => ((d.subtask || d.direct) && !d.group) || d.resume;
 
   async function candidates({ minHours }) {
     const prep = await supportService.prepareGroup();
@@ -161,12 +175,12 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
     const epics = await epicsOf(big.filter((i) => i.fields?.issuetype?.subtask).map((i) => i.fields?.parent?.key));
     const picked = [];
     for (const d of big.map((i) => describe(i, prep, epics))) {
-      if (d.subtask && !d.group) picked.push(d);
-      else if (d.loneTask && await asResume(d)) picked.push(d);
+      if (d.unfinished) await asResume(d);
+      if (splittable(d)) picked.push(d);
     }
     const items = picked
       .sort((a, b) => b.timeSpentMin - a.timeSpentMin || a.key.localeCompare(b.key))
-      .map(({ subtask, loneTask, ...d }) => d);
+      .map(({ subtask, unfinished, ...d }) => d);
     return { items, truncated };
   }
 
@@ -185,10 +199,10 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
       if (!i) { out.set(key, { error: `${key} não encontrada ou sem acesso.` }); continue; }
       const f = i.fields ?? {};
       const d = describe(i, prep, epics);
-      if (d.loneTask) await asResume(d);
-      if (f.project?.key !== QSENSE.projectKey || (!d.subtask && !d.resume)) { out.set(key, { error: `${key} não é uma subtarefa do ${QSENSE.projectKey} (nem uma conversão interrompida).` }); continue; }
+      if (f.project?.key !== QSENSE.projectKey || !(d.subtask || d.direct || d.group)) { out.set(key, { error: `${key} não é uma subtarefa do ${QSENSE.projectKey}.` }); continue; }
       if (f.assignee?.accountId !== acc) { out.set(key, { error: `${key} não está atribuída a você.` }); continue; }
-      if (d.subtask && d.group) { out.set(key, { error: `${key} tem o CAT-87 (agrupadora); não dá para quebrar.` }); continue; }
+      if (d.unfinished) await asResume(d);
+      if (!splittable(d)) { out.set(key, { error: `${key} tem o CAT-87 (agrupadora); não dá para quebrar.` }); continue; }
       const wl = await call({ method: 'GET', path: `/rest/api/3/issue/${key}/worklog`, query: { maxResults: 5000 } }, `Apontamentos de ${key}`);
       const all = (wl.worklogs ?? []).slice().sort((a, b) => startedMs(a) - startedMs(b));
       const mine = all.filter((w) => w.author?.accountId === acc);
@@ -219,11 +233,11 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
         if (p.error) return { key: item.key, error: p.error };
         const t = row.task;
         return {
-          key: t.key, url: t.url, summary: t.summary, status: t.status, parent: t.parent, epic: t.epic, resume: t.resume, cat: p.cat, size: p.size, catOrig: t.cat, sizeOrig: t.size,
+          key: t.key, url: t.url, summary: t.summary, status: t.status, parent: t.parent, epic: t.epic, resume: t.resume, direct: t.direct, cut: p.parts.some((x) => x.worklogs.some((w) => w.cut)), cat: p.cat, size: p.size, catOrig: t.cat, sizeOrig: t.size,
           totalMin: t.timeSpentMin, mineMin: row.mine.reduce((s, w) => s + minutesOf(w), 0), othersMin: row.othersMin,
           parts: p.parts.map((x) => ({
             summary: x.summary, minutes: x.worklogs.reduce((s, w) => s + w.minutes, 0), count: x.worklogs.length,
-            from: localDate(x.worklogs[0].started), to: localDate(x.worklogs.at(-1).started),
+            from: localDate(pieceOf(x.worklogs[0]).started), to: localDate(pieceOf(x.worklogs.at(-1)).started),
           })),
         };
       }),
@@ -260,9 +274,9 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
     if (p.error) { result.errors.push(p.error); return result; }
     const fail = (res) => `HTTP ${res.status} ${jiraMessage(res.data)}`.trim();
 
-    // 1. Conversão (pulada na retomada: já é Tarefa de apoio). Recusada → nada mais muda.
+    // 1. Conversão (pulada quando a tarefa já é do tipo Tarefa de apoio). Recusada → nada mais muda.
     result.status = 'partial';
-    if (!row.task.resume) {
+    if (row.task.subtask) {
       const why = await convert(item.key, row.task.id);
       if (why) { result.errors.push(`${item.key}: ${why}`); result.status = 'error'; return result; }
     }
@@ -293,18 +307,33 @@ export function createSplitService({ client, baseUrl, supportService, statusServ
     }
 
     // 5. Apontamentos: cria na subtarefa com a mesma data, duração e comentário; depois apaga na original.
-    for (const [k, part] of p.parts.entries()) {
-      const target = result.subtasks[k].key;
-      for (const w of part.worklogs) {
-        const body = { started: w.started, timeSpentSeconds: w.timeSpentSeconds, ...(w.comment ? { comment: w.comment } : {}) };
-        const created = await client.call({ method: 'POST', path: `/rest/api/3/issue/${target}/worklog`, query: { notifyUsers: 'false', adjustEstimate: 'leave' }, body });
-        if (!created.ok) { result.errors.push(`Apontamento ${w.id} (${localDate(w.started)}): não foi criado em ${target} (${fail(created)}); ficou na original.`); continue; }
-        const del = await client.call({ method: 'DELETE', path: `/rest/api/3/issue/${item.key}/worklog/${w.id}`, query: { notifyUsers: 'false', adjustEstimate: 'leave' } });
-        if (del.ok) result.moved++;
-        else {
-          result.duplicated.push(String(w.id));
-          result.errors.push(`Apontamento ${w.id} (${localDate(w.started)}): copiado para ${target}, mas não foi apagado da original (${fail(del)}); confira no Jira.`);
-        }
+    // Um apontamento dividido só sai da original com todos os pedaços criados; se um falha, desfaz os outros.
+    const quiet = { notifyUsers: 'false', adjustEstimate: 'leave' };
+    const remove = (key, id) => client.call({ method: 'DELETE', path: `/rest/api/3/issue/${key}/worklog/${id}`, query: quiet });
+    const byWorklog = new Map();
+    p.parts.forEach((part, k) => part.worklogs.forEach((w) => byWorklog.set(w.id, [...(byWorklog.get(w.id) ?? []), { w, target: result.subtasks[k].key }])));
+    for (const [id, pieces] of byWorklog) {
+      const label = `Apontamento ${id} (${localDate(pieces[0].w.started)})`;
+      const made = [];
+      let failed = null;
+      for (const { w, target } of pieces) {
+        const body = { ...pieceOf(w), ...(w.comment ? { comment: w.comment } : {}) };
+        const created = await client.call({ method: 'POST', path: `/rest/api/3/issue/${target}/worklog`, query: quiet, body });
+        if (!created.ok) { failed = `não foi criado em ${target} (${fail(created)})`; break; }
+        made.push({ target, id: created.data?.id });
+      }
+      if (failed) {
+        const left = [];
+        for (const m of made) if (!(await remove(m.target, m.id)).ok) left.push(m.target);
+        if (left.length) result.duplicated.push(String(id));
+        result.errors.push(`${label}: ${failed}; ficou na original.${left.length ? ` Sobrou uma cópia de parte dele em ${left.join(', ')}; apague no Jira.` : ''}`);
+        continue;
+      }
+      const del = await remove(item.key, id);
+      if (del.ok) result.moved++;
+      else {
+        result.duplicated.push(String(id));
+        result.errors.push(`${label}: copiado para ${made.map((m) => m.target).join(', ')}, mas não foi apagado da original (${fail(del)}); confira no Jira.`);
       }
     }
     result.status = result.errors.length ? 'partial' : 'done';
