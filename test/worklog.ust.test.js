@@ -82,6 +82,19 @@ test('tarefas sem tamanho, sem CAT ou fora do catálogo vão para problemas e n�
   ]);
 });
 
+test('concluídas trazem o dia da conclusão no fuso de Brasília; em andamento não', async () => {
+  const withDone = (t, at) => { t.fields.statuscategorychangedate = at; return t; };
+  const { calc, calls } = fake({
+    done: [withDone(task('Q-1', 'CAT-105 - X', 'M'), '2026-11-09T23:30:00.000-0300'), withDone(task('Q-2', 'CAT-105 - X', 'P'), '2026-11-10T02:30:00.000+0000'), task('Q-5', 'CAT-105 - X', 'P')],
+    open: [task('Q-3', 'CAT-105 - X', 'P', 'Em Execução')],
+    worklogs: [{ issueKey: 'Q-3', minutes: 60 }],
+  });
+  const r = await calc.summary({ from: '2026-11-01', to: '2026-11-30', catalog: CATALOG });
+  assert.deepEqual(r.concluded.tasks.map((t) => t.doneDate), ['2026-11-09', '2026-11-09', null]);
+  assert.equal('doneDate' in r.inProgress.tasks[0], false);
+  assert.ok(calls.find((c) => c.path === '/rest/api/3/search/jql').body.fields.includes('statuscategorychangedate'));
+});
+
 test('em andamento só conta tarefa com horas suas no período (worklogAuthor e worklogDate não são o mesmo apontamento)', async () => {
   const { calc } = fake({
     open: [task('Q-3', 'CAT-105 - X', 'M', 'Em Execução'), task('Q-4', 'CAT-105 - X', 'P', 'Em Execução')],

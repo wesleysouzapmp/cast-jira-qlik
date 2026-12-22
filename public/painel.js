@@ -138,11 +138,12 @@ async function loadUst(force = false, quiet = false) {
     const r = await api(`/api/worklog/ust?from=${lastShown.from}&to=${lastShown.to}${quiet ? '&auto=1' : ''}`);
     if (seq !== ustSeq) return false;
     renderUst(r);
+    calendar.setUst(r.concluded.tasks);
     ustSync.done();
   } catch (e) {
     if (seq !== ustSeq) return false;
     ustSync.done(e.message);
-    if (!quiet) { ustKey = ''; $('ustKpis').replaceChildren(); $('ustInfo').replaceChildren(el('span', { class: 'bad' }, `UST: ${e.message}`)); }
+    if (!quiet) { ustKey = ''; calendar.setUst([]); $('ustKpis').replaceChildren(); $('ustInfo').replaceChildren(el('span', { class: 'bad' }, `UST: ${e.message}`)); }
   }
   return false; // a contagem já foi reiniciada aqui
 }

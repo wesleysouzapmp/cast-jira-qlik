@@ -204,7 +204,8 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
           const acc = who[2] ?? me;
           found = [...issues.values()].filter((i) => i.fields.customfield_10104 && i.fields.assignee?.accountId === acc)
             .map((i) => ({ ...i, fields: { ...i.fields, timespent: (worklogs[i.key] ?? []).reduce((s, w) => s + w.timeSpentSeconds, 0) || i.fields.timespent || 0 } }));
-        } else if (jql.includes('statusCategory = Done')) found = [...issues.values()].filter((i) => done(i) && i.fields.customfield_10104);
+        } else if (jql.includes('statusCategory = Done')) found = [...issues.values()].filter((i) => done(i) && i.fields.customfield_10104)
+          .map((i) => ({ ...i, fields: { ...i.fields, statuscategorychangedate: i.fields.statuscategorychangedate ?? (worklogs[i.key] ?? []).at(-1)?.started ?? new Date().toISOString() } }));
         else if (jql.startsWith('assignee') && body.fields?.includes('parent')) {
           // Tela Mudar status: tudo atribuído ao usuário (com a hierarquia).
           return ok({ issues: [...issues.values()].filter((i) => i.fields.assignee?.accountId === me && (!jql.includes('statusCategory != Done') || !done(i))).map(view), isLast: true });
@@ -390,6 +391,7 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
         const t = transitions.find((x) => x.id === body.transition?.id);
         if (!t) return { status: 400, ok: false, data: { errorMessages: ['Transição inválida (simulado)'] } };
         issue.fields.status = { name: t.to.name };
+        issue.fields.statuscategorychangedate = new Date().toISOString();
         return { status: 204, ok: true, data: '' };
       }
       return { status: 404, ok: false, data: { errorMessages: [`Rota não simulada: ${method} ${path}`] } };

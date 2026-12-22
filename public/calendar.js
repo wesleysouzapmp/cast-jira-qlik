@@ -44,7 +44,7 @@ function saveOpts(o) { try { localStorage.setItem(OPTS_KEY, JSON.stringify(o)); 
 // onChange({ from, to, entries, holidays }) é chamado a cada render com dados carregados:
 // período inteiro da visão (semana de segunda a domingo), batidas e feriados (Set de datas).
 export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, onChange = () => {}, onLoaded = () => {}, canRefresh = () => true }) {
-  const st = { view: 'month', anchor: todayIso(), closingRef: '', entries: [], loadedKey: '', loading: false, seq: 0, shownDay: '', chips: 3, opts: loadOpts(), holidays: new Map(), holidayYears: new Set() };
+  const st = { view: 'closing', anchor: todayIso(), closingRef: '', entries: [], loadedKey: '', loading: false, seq: 0, shownDay: '', chips: 3, ust: new Map(), opts: loadOpts(), holidays: new Map(), holidayYears: new Set() };
   els.showWeekends.checked = st.opts.showWeekends;
   els.showHolidays.checked = st.opts.showHolidays;
   els.closeStart.value = st.opts.closingStart;
@@ -58,6 +58,7 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
     const ref = date.slice(0, 7);
     return date > closingOf(ref).to ? shiftMonth(ref, 1) : ref;
   }
+  st.closingRef = closingRefFor(st.anchor); // abre no fechamento que contém hoje
 
   const holidayName = (date) => st.holidays.get(date);
   // Dia visível: fim de semana só com a opção; feriado só com a opção (fim de semana prevalece).
@@ -119,6 +120,24 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
   }
   const overTag = (total) => (getLimit() && total > getLimit() ? el('span', { class: 'over-tag', title: 'Acima do limite diário' }, `+${formatDuration(total - getLimit())}`) : null);
 
+  // UST das tarefas concluídas em cada dia (vem do indicador de UST): Map data → { ust, tasks }.
+  const fmtUst = (n) => `${String(n).replace('.', ',')} UST`;
+  const ustTip = (date) => { const u = st.ust.get(date); return u ? `\n${fmtUst(u.ust)} concluídas no dia: ${u.tasks.map((t) => `${t.key} (${fmtUst(t.ust)})`).join(', ')}` : ''; };
+  const ustTag = (date) => (st.ust.has(date) ? el('span', { class: 'cal-ust' }, fmtUst(st.ust.get(date).ust)) : null);
+  function setUst(tasks) {
+    const map = new Map();
+    for (const t of tasks) {
+      if (!t.doneDate) continue;
+      const day = map.get(t.doneDate) ?? { ust: 0, tasks: [] };
+      day.ust = Math.round((day.ust + t.ust) * 100) / 100;
+      day.tasks.push({ key: t.key, ust: t.ust });
+      map.set(t.doneDate, day);
+    }
+    if (JSON.stringify([...map]) === JSON.stringify([...st.ust])) return;
+    st.ust = map;
+    render();
+  }
+
   function inPeriod(date) {
     const { from, to } = getPeriod();
     return from && to && date >= from && date <= to;
@@ -167,18 +186,18 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
       if (isWeekend(date) && !st.opts.showWeekends) continue;
       const hol = holidayName(date);
       if (hol && !st.opts.showHolidays) {
-        grid.append(el('div', { class: `cal-day holiday-hidden${!inside(date) ? ' out' : ''}`, title: `${fmtDate(date)} — ${hol}` }, el('span', { class: 'cal-num' }, Number(date.slice(8))), el('span', { class: 'cal-hol' }, hol)));
+        grid.append(el('div', { class: `cal-day holiday-hidden${!inside(date) ? ' out' : ''}`, title: `${fmtDate(date)} — ${hol}${ustTip(date)}` }, el('span', { class: 'cal-num' }, Number(date.slice(8))), el('span', { class: 'cal-hol' }, hol), ustTag(date)));
         continue;
       }
       const list = days.get(date) ?? [];
       const total = list.reduce((s, e) => s + e.minutes, 0);
       const cell = el('button', {
         class: ['cal-day', !inside(date) ? 'out' : '', isWeekend(date) ? 'weekend' : '', hol ? 'holiday' : '', date === todayIso() ? 'today' : '', inPeriod(date) ? 'in-period' : '', statusOf(date, total), heatOf(total)].filter(Boolean).join(' '),
-        title: `${fmtDate(date)}${hol ? ` — ${hol}` : ''} — ${total ? formatDuration(total) : 'sem apontamentos'}. Clique para ver as batidas; Shift+clique estende o período.`,
+        title: `${fmtDate(date)}${hol ? ` — ${hol}` : ''} — ${total ? formatDuration(total) : 'sem apontamentos'}. Clique para ver as batidas; Shift+clique estende o período.${ustTip(date)}`,
       },
       el('span', { class: 'cal-top' }, el('span', { class: 'cal-num' }, Number(date.slice(8))), overTag(total)),
       hol ? el('span', { class: 'cal-hol' }, hol) : null,
-      total ? el('span', { class: 'cal-total' }, formatDuration(total)) : null,
+      total || st.ust.has(date) ? el('span', { class: 'cal-sum' }, el('span', { class: 'cal-total' }, total ? formatDuration(total) : ''), ustTag(date)) : null,
       ...list.slice(0, st.chips).map((e) => el('span', { class: 'cal-chip' }, `${e.issueKey} · ${formatDuration(e.minutes)}`)),
       list.length > st.chips ? el('span', { class: 'cal-more' }, `+${list.length - st.chips}`) : null);
       cell.addEventListener('click', clickHandler(date));
@@ -202,9 +221,9 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
       tracks.push('minmax(110px,1fr)');
       const list = days.get(date) ?? [];
       const total = list.reduce((s, e) => s + e.minutes, 0);
-      const head = el('button', { class: ['cal-whead', isWeekend(date) ? 'weekend' : '', hol ? 'holiday' : '', inPeriod(date) ? 'in-period' : '', statusOf(date, total), heatOf(total)].filter(Boolean).join(' ') },
+      const head = el('button', { class: ['cal-whead', isWeekend(date) ? 'weekend' : '', hol ? 'holiday' : '', inPeriod(date) ? 'in-period' : '', statusOf(date, total), heatOf(total)].filter(Boolean).join(' '), title: ustTip(date).trim() },
         el('span', {}, `${WEEKDAYS[weekdayIdx(date)]} ${date.slice(8)}/${date.slice(5, 7)}${hol ? ` · ${hol}` : ''}`),
-        el('strong', {}, total ? formatDuration(total) : '—'));
+        el('strong', {}, total ? formatDuration(total) : '—'), ustTag(date));
       head.addEventListener('click', clickHandler(date));
       const body = el('div', { class: `cal-wbody${isWeekend(date) || hol ? ' weekend' : ''}` }, ...list.map((e) => {
         const s = Math.max(hhmmToMin(e.start), DAY_START);
@@ -223,7 +242,8 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
   function renderDay(days) {
     const list = days.get(st.anchor) ?? [];
     const total = list.reduce((s, e) => s + e.minutes, 0);
-    const head = el('div', { class: `cal-dayhead ${statusOf(st.anchor, total)}` }, `Total do dia: ${total ? formatDuration(total) : '0'} (meta ${formatDuration(getLimit())})`);
+    const head = el('div', { class: `cal-dayhead ${statusOf(st.anchor, total)}` }, `Total do dia: ${total ? formatDuration(total) : '0'} (meta ${formatDuration(getLimit())})${st.ust.has(st.anchor) ? ` · ${fmtUst(st.ust.get(st.anchor).ust)} concluídas` : ''}`);
+    head.title = ustTip(st.anchor).trim();
     const open = el('button', {}, 'Editar batidas deste dia');
     open.addEventListener('click', () => onOpenDay(st.anchor, list));
     if (!list.length) return el('div', {}, head, el('p', { class: 'muted' }, 'Nenhum apontamento neste dia.'));
@@ -358,5 +378,5 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
   els.showWeekends.addEventListener('change', () => { st.opts.showWeekends = els.showWeekends.checked; saveOpts(st.opts); render(); });
   els.showHolidays.addEventListener('change', () => { st.opts.showHolidays = els.showHolidays.checked; saveOpts(st.opts); render(); });
 
-  return { load, reload: () => load(true), render, refresh, entriesOf: (date) => byDay().get(date) ?? [] };
+  return { load, reload: () => load(true), render, refresh, setUst, entriesOf: (date) => byDay().get(date) ?? [] };
 }

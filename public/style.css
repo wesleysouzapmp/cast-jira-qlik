@@ -407,6 +407,8 @@ input.comment { width: 100%; min-width: 260px; }
 .cal-top { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
 .cal-num { font-weight: 500; }
 .cal-total { font: 500 15px/20px var(--mono); }
+.cal-sum { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 6px; }
+.cal-ust { font: 500 12px/16px var(--mono); padding: 0 5px; border: 1px solid color-mix(in srgb, currentColor 45%, transparent); border-radius: 4px; white-space: nowrap; }
 .cal-chip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font: 400 11px/16px var(--mono); }
 .cal-more { color: var(--faint); font-size: 11px; }
 .cal-day.weekend, .cal-day.holiday, .cal-day.weekend:hover:not(:disabled), .cal-day.holiday:hover:not(:disabled) { background: repeating-linear-gradient(135deg, var(--hatch-a) 0 6px, var(--hatch-b) 6px 12px); color: var(--muted); }

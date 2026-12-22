@@ -20,6 +20,12 @@ function jqlUser(accountId) {
   return `"${accountId}"`;
 }
 
+// Dia (fuso -03:00) em que a tarefa foi para a categoria Concluído; null se o Jira não informar.
+function doneDay(fields) {
+  const ms = Date.parse(String(fields?.statuscategorychangedate ?? '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+  return Number.isNaN(ms) ? null : new Date(ms - 3 * 3600000).toISOString().slice(0, 10);
+}
+
 export function createUstCalculator({ client, baseUrl, myWorklogs }) {
   const browse = (key) => `${baseUrl}/browse/${key}`;
   let sizeField; // { id, name } depois de achado; undefined = ainda não achado
@@ -60,7 +66,7 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
 
     const catField = QSENSE.catalogFieldId;
     const catNum = catField.replace('customfield_', '');
-    const fields = ['summary', 'status', catField, field.id];
+    const fields = ['summary', 'status', 'statuscategorychangedate', catField, field.id];
     const [done, open] = await Promise.all([
       search(`assignee = currentUser() AND statusCategory = Done AND statusCategoryChangedDate >= "${from}" AND statusCategoryChangedDate < "${nextDay(to)}" AND cf[${catNum}] is not EMPTY ORDER BY key`, fields),
       // worklogDate segue o fuso do perfil do Jira (busca com um dia a mais de cada lado) e, no JQL,
@@ -82,7 +88,7 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
     const openMine = open.filter((i) => (mine.get(i.key) ?? 0) > 0);
 
     const problems = [];
-    async function evaluate(list) {
+    async function evaluate(list, concludedOn = () => ({})) {
       const group = empty();
       for (const i of list) {
         const info = { key: i.key, summary: i.fields?.summary ?? '', status: i.fields?.status?.name ?? '', url: browse(i.key) };
@@ -99,12 +105,12 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
         if (problem) { problems.push({ ...info, cat, problem }); continue; }
         const hours = size === 'Hora' ? await hoursOf(i.key) : null;
         const ust = round2(size === 'Hora' ? unit * hours : unit);
-        group.tasks.push({ ...info, cat, size, unitUst: unit, ...(hours !== null ? { hours } : {}), ust });
+        group.tasks.push({ ...info, cat, size, unitUst: unit, ...(hours !== null ? { hours } : {}), ust, ...concludedOn(i) });
         group.ust = round2(group.ust + ust);
       }
       return group;
     }
-    const concluded = await evaluate(done);
+    const concluded = await evaluate(done, (i) => ({ doneDate: doneDay(i.fields) }));
     const inProgress = await evaluate(openMine);
     return { from, to, sizeField: field.name, concluded, inProgress, problems };
   }
