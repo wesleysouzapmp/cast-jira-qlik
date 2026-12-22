@@ -66,7 +66,7 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
 
     const catField = QSENSE.catalogFieldId;
     const catNum = catField.replace('customfield_', '');
-    const fields = ['summary', 'status', 'statuscategorychangedate', catField, field.id];
+    const fields = ['summary', 'status', 'statuscategorychangedate', 'timespent', catField, field.id];
     const [done, open] = await Promise.all([
       search(`assignee = currentUser() AND statusCategory = Done AND statusCategoryChangedDate >= "${from}" AND statusCategoryChangedDate < "${nextDay(to)}" AND cf[${catNum}] is not EMPTY ORDER BY key`, fields),
       // worklogDate segue o fuso do perfil do Jira (busca com um dia a mais de cada lado) e, no JQL,
@@ -110,7 +110,7 @@ export function createUstCalculator({ client, baseUrl, myWorklogs }) {
       }
       return group;
     }
-    const concluded = await evaluate(done, (i) => ({ doneDate: doneDay(i.fields) }));
+    const concluded = await evaluate(done, (i) => ({ doneDate: doneDay(i.fields), spentMin: Math.round((i.fields?.timespent ?? 0) / 60) }));
     const inProgress = await evaluate(openMine);
     return { from, to, sizeField: field.name, concluded, inProgress, problems };
   }

@@ -205,7 +205,7 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
           found = [...issues.values()].filter((i) => i.fields.customfield_10104 && i.fields.assignee?.accountId === acc)
             .map((i) => ({ ...i, fields: { ...i.fields, timespent: (worklogs[i.key] ?? []).reduce((s, w) => s + w.timeSpentSeconds, 0) || i.fields.timespent || 0 } }));
         } else if (jql.includes('statusCategory = Done')) found = [...issues.values()].filter((i) => done(i) && i.fields.customfield_10104)
-          .map((i) => ({ ...i, fields: { ...i.fields, statuscategorychangedate: i.fields.statuscategorychangedate ?? (worklogs[i.key] ?? []).at(-1)?.started ?? new Date().toISOString() } }));
+          .map((i) => ({ ...i, fields: { ...i.fields, timespent: (worklogs[i.key] ?? []).reduce((s, w) => s + w.timeSpentSeconds, 0), statuscategorychangedate: i.fields.statuscategorychangedate ?? (worklogs[i.key] ?? []).at(-1)?.started ?? new Date().toISOString() } }));
         else if (jql.startsWith('assignee') && body.fields?.includes('parent')) {
           // Tela Mudar status: tudo atribuído ao usuário (com a hierarquia).
           return ok({ issues: [...issues.values()].filter((i) => i.fields.assignee?.accountId === me && (!jql.includes('statusCategory != Done') || !done(i))).map(view), isLast: true });

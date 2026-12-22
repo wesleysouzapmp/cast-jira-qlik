@@ -43,6 +43,7 @@
       </div>
       <div id="kpis" class="kpis"><p class="muted">Carregando…</p></div>
       <div id="ustKpis" class="kpis ust"></div>
+      <p id="ustNote" class="help"></p>
       <div id="ustInfo" class="help"></div>
       <p class="help">Do período exibido no calendário. Dias úteis = segunda a sexta sem feriado (nacional ou do <code>feriados.json</code>). Previstas = dias úteis × limite por dia. Executadas inclui batidas em fim de semana e feriado.</p>
     </section>
@@ -69,7 +70,7 @@
         <span class="spacer"></span>
         <button id="calUse" title="Abre Apontar horas com o período exibido no calendário">Apontar no período exibido</button>
       </div>
-      <p class="help" title="Seus apontamentos no Jira (os mesmos do My Work Overview do Clockwork).">Clique num dia para ajustar as batidas; Shift+clique marca um período. Horas do dia: <span class="heat-legend">0h <i class="l0"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i> limite</span>; <span class="over-tag">+1h</span> = acima do limite; <span class="cal-ust">UST</span> = concluídas no dia.</p>
+      <p class="help" title="Seus apontamentos no Jira (os mesmos do My Work Overview do Clockwork).">Clique num dia para ajustar as batidas; Shift+clique marca um período. Horas do dia: <span class="heat-legend">0h <i class="l0"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i> limite</span>; <span class="over-tag">+1h</span> = acima do limite; <span class="cal-ust">UST</span> = das concluídas.</p>
       <div id="selBar" class="actions sel-bar" hidden>
         <span>Período marcado: <strong id="selText"></strong></span>
         <button id="selGo" class="primary">Apontar neste período</button>

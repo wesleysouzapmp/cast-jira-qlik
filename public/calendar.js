@@ -3,6 +3,7 @@
 // dia comparado à meta e, por padrão, só os dias úteis (fins de semana e feriados são opcionais).
 // Clique num dia abre o painel de batidas; Shift+clique estende o período do apontamento.
 import { addDays, weekRange, monthGrid, closingPeriod, formatDuration, hhmmToMin, minToHhmm } from '/lib/time.js';
+import { ustByDay } from '/lib/ustDays.js';
 
 const WEEKDAYS = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
@@ -44,7 +45,7 @@ function saveOpts(o) { try { localStorage.setItem(OPTS_KEY, JSON.stringify(o)); 
 // onChange({ from, to, entries, holidays }) é chamado a cada render com dados carregados:
 // período inteiro da visão (semana de segunda a domingo), batidas e feriados (Set de datas).
 export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, onChange = () => {}, onLoaded = () => {}, canRefresh = () => true }) {
-  const st = { view: 'closing', anchor: todayIso(), closingRef: '', entries: [], loadedKey: '', loading: false, seq: 0, shownDay: '', chips: 3, ust: new Map(), opts: loadOpts(), holidays: new Map(), holidayYears: new Set() };
+  const st = { view: 'closing', anchor: todayIso(), closingRef: '', entries: [], loadedKey: '', loading: false, seq: 0, shownDay: '', chips: 3, ust: new Map(), ustTasks: [], opts: loadOpts(), holidays: new Map(), holidayYears: new Set() };
   els.showWeekends.checked = st.opts.showWeekends;
   els.showHolidays.checked = st.opts.showHolidays;
   els.closeStart.value = st.opts.closingStart;
@@ -120,21 +121,13 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
   }
   const overTag = (total) => (getLimit() && total > getLimit() ? el('span', { class: 'over-tag', title: 'Acima do limite diário' }, `+${formatDuration(total - getLimit())}`) : null);
 
-  // UST das tarefas concluídas em cada dia (vem do indicador de UST): Map data → { ust, tasks }.
-  const fmtUst = (n) => `${String(n).replace('.', ',')} UST`;
-  const ustTip = (date) => { const u = st.ust.get(date); return u ? `\n${fmtUst(u.ust)} concluídas no dia: ${u.tasks.map((t) => `${t.key} (${fmtUst(t.ust)})`).join(', ')}` : ''; };
+  // UST por dia: a das tarefas concluídas (indicador de UST), repartida pelas horas de cada dia.
+  const fmtUst = (n) => `${n > 0 && n < 0.05 ? '<0,1' : String(Math.round(n * 10) / 10).replace('.', ',')} UST`;
+  const ustTip = (date) => { const u = st.ust.get(date); return u ? `\n${fmtUst(u.ust)} pelas horas do dia em tarefas concluídas: ${u.tasks.map((t) => `${t.key} (${fmtUst(t.ust)})`).join(', ')}` : ''; };
   const ustTag = (date) => (st.ust.has(date) ? el('span', { class: 'cal-ust' }, fmtUst(st.ust.get(date).ust)) : null);
   function setUst(tasks) {
-    const map = new Map();
-    for (const t of tasks) {
-      if (!t.doneDate) continue;
-      const day = map.get(t.doneDate) ?? { ust: 0, tasks: [] };
-      day.ust = Math.round((day.ust + t.ust) * 100) / 100;
-      day.tasks.push({ key: t.key, ust: t.ust });
-      map.set(t.doneDate, day);
-    }
-    if (JSON.stringify([...map]) === JSON.stringify([...st.ust])) return;
-    st.ust = map;
+    if (JSON.stringify(tasks) === JSON.stringify(st.ustTasks)) return;
+    st.ustTasks = tasks;
     render();
   }
 
@@ -242,7 +235,7 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
   function renderDay(days) {
     const list = days.get(st.anchor) ?? [];
     const total = list.reduce((s, e) => s + e.minutes, 0);
-    const head = el('div', { class: `cal-dayhead ${statusOf(st.anchor, total)}` }, `Total do dia: ${total ? formatDuration(total) : '0'} (meta ${formatDuration(getLimit())})${st.ust.has(st.anchor) ? ` · ${fmtUst(st.ust.get(st.anchor).ust)} concluídas` : ''}`);
+    const head = el('div', { class: `cal-dayhead ${statusOf(st.anchor, total)}` }, `Total do dia: ${total ? formatDuration(total) : '0'} (meta ${formatDuration(getLimit())})${st.ust.has(st.anchor) ? ` · ${fmtUst(st.ust.get(st.anchor).ust)}` : ''}`);
     head.title = ustTip(st.anchor).trim();
     const open = el('button', {}, 'Editar batidas deste dia');
     open.addEventListener('click', () => onOpenDay(st.anchor, list));
@@ -262,6 +255,9 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
     els.label.textContent = label();
     els.views.forEach((b) => b.classList.toggle('active', b.dataset.view === st.view));
     const days = byDay();
+    const split = ustByDay(st.ustTasks, st.entries);
+    st.ust = split.days;
+    els.ustNote.textContent = split.missing >= 0.05 && !st.loading ? `${fmtUst(split.missing)} das concluídas são de horas fora do período exibido e não aparecem nos dias do calendário.` : '';
     const body = st.view === 'month' || st.view === 'closing' ? renderMonth(days) : st.view === 'week' ? renderWeek(days) : renderDay(days);
     els.body.replaceChildren(body);
     els.closingOpts.hidden = st.view !== 'closing';

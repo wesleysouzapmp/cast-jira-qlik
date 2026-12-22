@@ -202,7 +202,7 @@ function startSync() {
 
 function setupCalendar() {
   calendar = createCalendar({
-    els: { body: $('calBody'), label: $('calLabel'), error: $('calError'), prev: $('calPrev'), next: $('calNext'), today: $('calToday'), use: $('calUse'), showWeekends: $('calWeekends'), showHolidays: $('calHolidays'), closingOpts: $('calClosingOpts'), closeStart: $('calCloseStart'), closeEnd: $('calCloseEnd'), views: [...document.querySelectorAll('#calPanel [data-view]')] },
+    els: { body: $('calBody'), label: $('calLabel'), error: $('calError'), ustNote: $('ustNote'), prev: $('calPrev'), next: $('calNext'), today: $('calToday'), use: $('calUse'), showWeekends: $('calWeekends'), showHolidays: $('calHolidays'), closingOpts: $('calClosingOpts'), closeStart: $('calCloseStart'), closeEnd: $('calCloseEnd'), views: [...document.querySelectorAll('#calPanel [data-view]')] },
     getLimit: dailyLimit,
     getPeriod: () => ({ from: sel.from, to: sel.to }),
     canRefresh: () => !$('dayPanel').open,
