@@ -121,14 +121,16 @@ let ustSeq = 0;
 let ustKey = '';
 const fmtUst = (n) => String(n).replace('.', ',');
 
-async function loadUst(force = false) {
+async function loadUst(force = false, quiet = false) {
   if (!lastShown) return;
   const key = `${lastShown.from}|${lastShown.to}`;
   if (key === ustKey && !force) return;
   ustKey = key;
   const seq = ++ustSeq;
-  $('ustKpis').replaceChildren(el('p', { class: 'muted' }, 'Calculando UST…'));
-  $('ustInfo').replaceChildren();
+  if (!quiet) {
+    $('ustKpis').replaceChildren(el('p', { class: 'muted' }, 'Calculando UST…'));
+    $('ustInfo').replaceChildren();
+  }
   try {
     const r = await api(`/api/worklog/ust?from=${lastShown.from}&to=${lastShown.to}`);
     if (seq === ustSeq) renderUst(r);
@@ -155,11 +157,14 @@ function renderUst(r) {
       el('td', {}, t.status), el('td', {}, t.cat),
       el('td', {}, t.hours !== undefined ? `Hora (${fmtUst(t.hours)} h)` : t.size),
       el('td', {}, fmtUst(t.ust))))));
-  const group = (title, g) => (g.tasks.length ? el('details', {}, el('summary', {}, `${title}: ${g.tasks.length} tarefa(s), ${fmtUst(g.ust)} UST`), table(g.tasks)) : null);
+  // Mantém abertas as listas que estavam abertas.
+  const open = new Set([...$('ustInfo').querySelectorAll('details[open]')].map((d) => d.dataset.list));
+  const details = (id, ...children) => { const d = el('details', { open: open.has(id) }, ...children); d.dataset.list = id; return d; };
+  const group = (title, g) => (g.tasks.length ? details(title, el('summary', {}, `${title}: ${g.tasks.length} tarefa(s), ${fmtUst(g.ust)} UST`), table(g.tasks)) : null);
   $('ustInfo').replaceChildren(...[
     group('Concluídas', r.concluded),
     group('Em andamento', r.inProgress),
-    r.problems.length ? el('details', {}, el('summary', { class: 'bad' }, `${r.problems.length} tarefa(s) sem UST calculada`),
+    r.problems.length ? details('problems', el('summary', { class: 'bad' }, `${r.problems.length} tarefa(s) sem UST calculada`),
       el('ul', {}, ...r.problems.map((p) => el('li', {}, link(p.key, p.url), ` ${p.summary} — ${p.problem}`)))) : null,
     !r.concluded.tasks.length && !r.inProgress.tasks.length && !r.problems.length ? el('span', { class: 'muted' }, 'Nenhuma tarefa com Item do Catálogo no período.') : null,
   ].filter(Boolean));
@@ -167,10 +172,18 @@ function renderUst(r) {
 
 function setupCalendar() {
   calendar = createCalendar({
-    els: { body: $('calBody'), label: $('calLabel'), error: $('calError'), prev: $('calPrev'), next: $('calNext'), today: $('calToday'), use: $('calUse'), showWeekends: $('calWeekends'), showHolidays: $('calHolidays'), closingOpts: $('calClosingOpts'), closeStart: $('calCloseStart'), closeEnd: $('calCloseEnd'), views: [...document.querySelectorAll('#calPanel [data-view]')] },
+    els: { body: $('calBody'), label: $('calLabel'), error: $('calError'), updated: $('calUpdated'), prev: $('calPrev'), next: $('calNext'), today: $('calToday'), use: $('calUse'), showWeekends: $('calWeekends'), showHolidays: $('calHolidays'), closingOpts: $('calClosingOpts'), closeStart: $('calCloseStart'), closeEnd: $('calCloseEnd'), views: [...document.querySelectorAll('#calPanel [data-view]')] },
     getLimit: dailyLimit,
     getPeriod: () => ({ from: sel.from, to: sel.to }),
-    onChange: (shown) => { lastShown = shown; renderKpis(); loadUst(); },
+    canRefresh: () => !$('dayPanel').open,
+    // Batidas mudaram no mesmo período (salvas aqui ou no Jira): recalcula a UST sem limpar a tela.
+    onChange: (shown) => {
+      const sameRange = lastShown?.from === shown.from && lastShown?.to === shown.to;
+      const changed = sameRange && lastShown.entries !== shown.entries && JSON.stringify(lastShown.entries) !== JSON.stringify(shown.entries);
+      lastShown = shown;
+      renderKpis();
+      loadUst(changed, changed);
+    },
     // Shift+clique: marca/estende o período. Botão "Apontar no período exibido": abre Apontar horas.
     onPick: (date, extend, to) => {
       if (to) { location.assign(apontarUrl(date, to)); return; }
@@ -216,6 +229,7 @@ async function init() {
   $('selGo').addEventListener('click', () => { if (sel.from) location.assign(apontarUrl(sel.from, sel.to)); });
   $('selClear').addEventListener('click', () => { sel.from = ''; sel.to = ''; renderSel(); calendar.render(); });
   if (config.tokenConfigured) await Promise.all([loadTasks(), loadCatalog(), calendar.load()]);
+  if (config.tokenConfigured) calendar.autoRefresh();
 }
 
 init();

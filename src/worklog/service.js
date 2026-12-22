@@ -23,6 +23,11 @@ const TASK_FROM = new Set(['Aberto']);
 const EPIC_FROM = new Set(['Aberto', 'Priorizado', 'Em Análise', 'Aguardando Execução']);
 const OFFSET_MS = 3 * 3600 * 1000; // -03:00
 const BATCH = 50;
+// Calendário: por quanto tempo a atualização automática reaproveita o que já leu, quantos períodos
+// guarda e quanto espera a busca do Jira indexar o que o app gravou.
+const REUSE_MS = 5 * 60000;
+const REUSE_RANGES = 4;
+const INDEX_LAG_MS = 2 * 60000;
 
 const MODEL_LABEL = { analise: 'Análise', implementacao: 'Implementação' };
 const isEpicIssue = (i) => (i.fields?.issuetype?.hierarchyLevel ?? 0) >= 1 || /^(épico|epic)$/i.test(i.fields?.issuetype?.name ?? '');
@@ -37,7 +42,7 @@ function parseJiraDate(s) {
 
 const NO_HOLIDAYS = { async between() { return new Map(); } };
 
-export function createWorklogService({ client, baseUrl, supportService, ai, rng = Math.random, holidays = NO_HOLIDAYS }) {
+export function createWorklogService({ client, baseUrl, supportService, ai, rng = Math.random, holidays = NO_HOLIDAYS, now = () => Date.now() }) {
   const browse = (key) => `${baseUrl}/browse/${key}`;
   let accountId = null;
   let queue = Promise.resolve();
@@ -46,6 +51,8 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
   const written = [];
   // Ids apagados por este processo: não voltam a aparecer mesmo que a leitura venha atrasada.
   const deleted = new Set();
+  // Calendário já lido: período → { at (última leitura completa), issues: tarefa → { updated, worklogs } }.
+  const calendarReads = new Map();
   // Batidas cuja mudança de tarefa criou a cópia mas não apagou a original: não movê-las de novo.
   const duplicatedFrom = new Set();
 
@@ -190,9 +197,14 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
   //   que pode não ser -03:00; o filtro exato por horário vem depois.
   // - extraKeys: issues lidas direto (sem depender do índice de busca).
   // - written: o que este processo gravou e a busca ainda pode não mostrar.
-  async function myWorklogs(from, to, extraKeys = []) {
+  // - calendar (só a tela do calendário): { reuse } reaproveita as tarefas cujo `updated` não mudou.
+  async function myWorklogs(from, to, extraKeys = [], calendar = null) {
     const acc = await me();
-    const issues = await search(`worklogAuthor = currentUser() AND worklogDate >= "${prevDay(from)}" AND worklogDate <= "${nextDay(to)}"`, ['summary'], 'Busca dos apontamentos existentes');
+    const issues = await search(`worklogAuthor = currentUser() AND worklogDate >= "${prevDay(from)}" AND worklogDate <= "${nextDay(to)}"`, ['summary', 'updated'], 'Busca dos apontamentos existentes');
+    const updated = new Map(issues.map((i) => [i.key, i.fields?.updated]));
+    const prev = calendar?.reuse ? calendarReads.get(`${from}|${to}`) : null;
+    const known = prev && now() - prev.at <= REUSE_MS ? prev : null;
+    const read = new Map();
     const summaries = new Map(issues.map((i) => [i.key, i.fields?.summary ?? '']));
     const keys = [...new Set([...issues.map((i) => i.key), ...extraKeys])];
     const after = localStartMs(from);
@@ -211,15 +223,26 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
       });
     };
     for (const key of keys) {
-      const data = await call({ method: 'GET', path: `/rest/api/3/issue/${key}/worklog`, query: { startedAfter: after - 1, startedBefore: before, maxResults: 5000 } }, 'Leitura dos apontamentos');
-      for (const w of data.worklogs ?? []) {
+      const old = known?.issues.get(key);
+      const worklogs = old?.updated && old.updated === updated.get(key) ? old.worklogs
+        : (await call({ method: 'GET', path: `/rest/api/3/issue/${key}/worklog`, query: { startedAfter: after - 1, startedBefore: before, maxResults: 5000 } }, 'Leitura dos apontamentos')).worklogs ?? [];
+      read.set(key, { updated: updated.get(key), worklogs });
+      for (const w of worklogs) {
         if (w.author?.accountId !== acc) continue;
         add({ id: w.id ? String(w.id) : null, issueKey: key, startedMs: parseJiraDate(w.started), minutes: Math.round((w.timeSpentSeconds ?? 0) / 60), comment: isAdf(w.comment) ? adfToText(w.comment).trim() : '', updated: w.updated });
       }
     }
-    for (const w of written) add(w);
+    if (calendar) {
+      calendarReads.delete(`${from}|${to}`);
+      calendarReads.set(`${from}|${to}`, { at: known?.at ?? now(), issues: read });
+      if (calendarReads.size > REUSE_RANGES) calendarReads.delete(calendarReads.keys().next().value);
+    }
+    // No calendário, o que o app gravou e o Jira já deveria mostrar, mas não mostra, foi apagado por lá.
+    for (const w of written) if (!calendar || now() - w.at <= INDEX_LAG_MS) add(w);
     return out.sort((x, y) => x.date.localeCompare(y.date) || x.start.localeCompare(y.start));
   }
+
+  const calendar = (from, to, { reuse = false } = {}) => myWorklogs(from, to, [], { reuse });
 
   // Intervalos ocupados (minutos desde 00:00, fuso -03:00) para o gerador de batidas.
   async function busy(from, to, extraKeys = []) {
@@ -386,7 +409,7 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
       if (e.comment?.trim()) body.comment = toAdf(e.comment.trim());
       const res = await client.call({ method: 'POST', path: `/rest/api/3/issue/${e.taskKey}/worklog`, query: { notifyUsers: 'false' }, body });
       if (res.ok) {
-        written.push({ id: res.data?.id ? String(res.data.id) : null, issueKey: e.taskKey, issueSummary: scope.tasks.get(e.taskKey).summary, startedMs: parseJiraDate(body.started), minutes: e.minutes, comment: e.comment?.trim() ?? '' });
+        written.push({ at: now(), id: res.data?.id ? String(res.data.id) : null, issueKey: e.taskKey, issueSummary: scope.tasks.get(e.taskKey).summary, startedMs: parseJiraDate(body.started), minutes: e.minutes, comment: e.comment?.trim() ?? '' });
         results.push({ index, status: 'created', worklogId: res.data?.id });
         if (!succeeded.includes(e.taskKey)) succeeded.push(e.taskKey);
       } else {
@@ -526,7 +549,7 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
         const created = await client.call({ method: 'POST', path: `/rest/api/3/issue/${c.targetKey}/worklog`, query: { notifyUsers: 'false' }, body: postBody });
         if (!created.ok) { results.push({ id: c.id, status: 'error', error: fail(created) }); continue; }
         const newId = created.data?.id ? String(created.data.id) : null;
-        written.push({ id: newId, issueKey: c.targetKey, issueSummary: scope.tasks.get(c.targetKey).summary, startedMs: parseJiraDate(body.started), minutes: c.minutes, comment: c.comment?.trim() ?? '' });
+        written.push({ at: now(), id: newId, issueKey: c.targetKey, issueSummary: scope.tasks.get(c.targetKey).summary, startedMs: parseJiraDate(body.started), minutes: c.minutes, comment: c.comment?.trim() ?? '' });
         if (!movedTo.includes(c.targetKey)) movedTo.push(c.targetKey);
         const del = await client.call({ method: 'DELETE', path: `/rest/api/3/issue/${c.issueKey}/worklog/${c.id}`, query: { notifyUsers: 'false' } });
         if (del.ok) {
@@ -566,7 +589,7 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
     if (slot.comment?.trim()) body.comment = toAdf(slot.comment.trim());
     const res = await client.call({ method: 'POST', path: `/rest/api/3/issue/${slot.taskKey}/worklog`, query: { notifyUsers: 'false' }, body });
     if (!res.ok) return { status: 'error', message: res.status === 0 ? jiraMessage(res.data) : `HTTP ${res.status} ${jiraMessage(res.data)}`.trim() };
-    written.push({ id: res.data?.id ? String(res.data.id) : null, issueKey: slot.taskKey, issueSummary: t.summary, startedMs: parseJiraDate(body.started), minutes: slot.minutes, comment: slot.comment?.trim() ?? '' });
+    written.push({ at: now(), id: res.data?.id ? String(res.data.id) : null, issueKey: slot.taskKey, issueSummary: t.summary, startedMs: parseJiraDate(body.started), minutes: slot.minutes, comment: slot.comment?.trim() ?? '' });
     return { status: 'created', worklogId: res.data?.id };
   }
 
@@ -584,5 +607,5 @@ export function createWorklogService({ client, baseUrl, supportService, ai, rng 
   }
 
   const ust = createUstCalculator({ client, baseUrl, myWorklogs: (from, to) => myWorklogs(from, to) });
-  return { aiEnabled: Boolean(ai?.enabled), holidaysBetween: (from, to) => holidays.between(from, to), listTasks, describe, myWorklogs, busy, preview, aiComments, submit, batch, autoLog, findBySummary, completeIssues, ustSummary: ust.summary, sizeAnalysis: ust.sizeAnalysis, changeSizes: ust.changeSizes };
+  return { aiEnabled: Boolean(ai?.enabled), holidaysBetween: (from, to) => holidays.between(from, to), listTasks, describe, myWorklogs, calendar, busy, preview, aiComments, submit, batch, autoLog, findBySummary, completeIssues, ustSummary: ust.summary, sizeAnalysis: ust.sizeAnalysis, changeSizes: ust.changeSizes };
 }

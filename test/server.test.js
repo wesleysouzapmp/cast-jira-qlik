@@ -191,7 +191,7 @@ function fakeWorklog({ fail, aiEnabled = true } = {}) {
   const svc = {
     aiEnabled,
     async listTasks() { calls.push(['tasks']); return { epics: [], aiEnabled }; },
-    async myWorklogs(from, to) { calls.push(['calendar', from, to]); return []; },
+    async calendar(from, to, opts) { calls.push(['calendar', from, to, opts]); return []; },
     async preview(input) { calls.push(['preview', input]); if (fail) throw fail; return { entries: [], unallocated: [], transitions: [] }; },
     async aiComments(entries) { calls.push(['ai', entries]); if (fail) throw fail; return { comments: [] }; },
     async submit(input) { calls.push(['submit', input]); if (fail) throw fail; return { results: [], transitions: [] }; },
@@ -338,11 +338,13 @@ test('worklog calendar valida o período e repassa ao serviço', async () => {
   const ok = await get('/api/worklog/calendar?from=2026-10-01&to=2026-12-01');
   assert.equal(ok.status, 200);
   assert.deepEqual(await ok.json(), { entries: [] });
-  assert.deepEqual(calls[0], ['calendar', '2026-10-01', '2026-12-01']); // 62 dias
+  assert.deepEqual(calls[0], ['calendar', '2026-10-01', '2026-12-01', { reuse: false }]); // 62 dias
+  await get('/api/worklog/calendar?from=2026-10-01&to=2026-12-01&auto=1');
+  assert.deepEqual(calls[1][3], { reuse: true });
   for (const q of ['from=2026-10-01&to=2026-12-02', 'from=2026-11-10&to=2026-11-09', 'from=x&to=2026-11-09', '']) {
     assert.equal((await get('/api/worklog/calendar?' + q)).status, 400, q);
   }
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 });
 
 test('holidays repassa o período e valida', async () => {

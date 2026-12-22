@@ -9,6 +9,10 @@ const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'jul
 const DAY_START = 7 * 60; // régua da semana: 07:00–19:00
 const DAY_END = 19 * 60;
 const OPTS_KEY = 'apontar.calendar';
+const REFRESH_MS = 10000; // atualização automática
+const RETRY_MS = 60000; // depois de uma falha
+// Tela larga: indicadores e calendário cabem numa tela só (mesma condição do style.css).
+const FIT = window.matchMedia('(min-width: 1600px) and (min-height: 640px)');
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -41,8 +45,8 @@ function saveOpts(o) { try { localStorage.setItem(OPTS_KEY, JSON.stringify(o)); 
 
 // onChange({ from, to, entries, holidays }) é chamado a cada render com dados carregados:
 // período inteiro da visão (semana de segunda a domingo), batidas e feriados (Set de datas).
-export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, onChange = () => {} }) {
-  const st = { view: 'month', anchor: todayIso(), closingRef: '', entries: [], loadedKey: '', loading: false, opts: loadOpts(), holidays: new Map(), holidayYears: new Set() };
+export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, onChange = () => {}, canRefresh = () => true }) {
+  const st = { view: 'month', anchor: todayIso(), closingRef: '', entries: [], loadedKey: '', loading: false, seq: 0, shownDay: '', chips: 3, opts: loadOpts(), holidays: new Map(), holidayYears: new Set() };
   els.showWeekends.checked = st.opts.showWeekends;
   els.showHolidays.checked = st.opts.showHolidays;
   els.closeStart.value = st.opts.closingStart;
@@ -148,8 +152,17 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
     return { dates: monthGrid(y, m), inside: (d) => d.slice(0, 7) === month };
   }
 
+  // Quantas tarefas cabem em cada dia (as outras viram "+N"): 3, ou o que a altura da linha permitir.
+  function chipsThatFit() {
+    if (!FIT.matches || (st.view !== 'month' && st.view !== 'closing')) return 3;
+    const weeks = Math.ceil(gridDates().dates.length / 7);
+    const row = (els.body.clientHeight - 34) / weeks - 6;
+    return Math.max(0, Math.min(6, Math.floor((row - 78) / 18)));
+  }
+
   function renderMonth(days) {
     const cols = columns();
+    st.chips = chipsThatFit();
     const grid = el('div', { class: 'cal-month', style: `grid-template-columns:repeat(${cols.length},minmax(0,1fr))` }, ...cols.map((d) => el('div', { class: 'cal-head' }, d)));
     const { dates, inside } = gridDates();
     for (const date of dates) {
@@ -168,8 +181,8 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
       el('span', { class: 'cal-top' }, el('span', { class: 'cal-num' }, Number(date.slice(8))), overTag(total)),
       hol ? el('span', { class: 'cal-hol' }, hol) : null,
       total ? el('span', { class: 'cal-total' }, formatDuration(total)) : null,
-      ...list.slice(0, 3).map((e) => el('span', { class: 'cal-chip' }, `${e.issueKey} · ${formatDuration(e.minutes)}`)),
-      list.length > 3 ? el('span', { class: 'cal-more' }, `+${list.length - 3}`) : null);
+      ...list.slice(0, st.chips).map((e) => el('span', { class: 'cal-chip' }, `${e.issueKey} · ${formatDuration(e.minutes)}`)),
+      list.length > st.chips ? el('span', { class: 'cal-more' }, `+${list.length - st.chips}`) : null);
       cell.addEventListener('click', clickHandler(date));
       grid.append(cell);
     }
@@ -227,6 +240,7 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
   }
 
   function render() {
+    st.shownDay = todayIso();
     els.label.textContent = label();
     els.views.forEach((b) => b.classList.toggle('active', b.dataset.view === st.view));
     const days = byDay();
@@ -246,6 +260,7 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
     const { from, to } = range();
     const key = rangeKey();
     if (!force && key === st.loadedKey) return render();
+    const seq = ++st.seq; // só a carga mais recente vale
     st.loading = true;
     render();
     els.error.hidden = true;
@@ -253,16 +268,69 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
       const [res] = await Promise.all([fetch(`/api/worklog/calendar?from=${from}&to=${to}`), ensureHolidays(from, to)]);
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      if (seq !== st.seq) return;
       st.entries = json.entries;
       st.loadedKey = key;
+      showUpdated();
     } catch (e) {
+      if (seq !== st.seq) return;
       els.error.textContent = `Não foi possível carregar os apontamentos: ${e.message}`;
       els.error.hidden = false;
     } finally {
-      st.loading = false;
-      render();
+      if (seq === st.seq) {
+        st.loading = false;
+        render();
+      }
     }
   }
+
+  // ---------- atualização automática ----------
+  function showUpdated(error = '') {
+    els.updated.textContent = error ? 'Falha ao atualizar; nova tentativa em 1 min' : `Atualizado às ${new Date().toLocaleTimeString('pt-BR')}`;
+    els.updated.classList.toggle('bad', Boolean(error));
+    els.updated.title = error || 'Atualiza sozinho a cada 10 segundos enquanto esta aba estiver visível.';
+  }
+
+  // Busca de novo o período exibido sem mexer na tela; só redesenha se algo mudou.
+  // Devolve false quando a leitura falhou.
+  async function refresh() {
+    const key = rangeKey();
+    if (document.hidden || st.loading || key !== st.loadedKey || !canRefresh()) return true;
+    const seq = st.seq;
+    const { from, to } = range();
+    try {
+      const res = await fetch(`/api/worklog/calendar?from=${from}&to=${to}&auto=1`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      if (seq !== st.seq || key !== rangeKey() || !canRefresh()) return true;
+      const changed = JSON.stringify(json.entries) !== JSON.stringify(st.entries);
+      st.entries = json.entries;
+      showUpdated();
+      if (changed || st.shownDay !== todayIso()) render();
+      return true;
+    } catch (e) {
+      if (seq === st.seq) showUpdated(e.message);
+      return false;
+    }
+  }
+
+  let timer = null;
+  let running = false;
+  async function tick() {
+    clearTimeout(timer);
+    if (running) return;
+    running = true;
+    const ok = await refresh();
+    running = false;
+    timer = setTimeout(tick, ok ? REFRESH_MS : RETRY_MS);
+  }
+  function autoRefresh() {
+    timer = setTimeout(tick, REFRESH_MS);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+  }
+
+  // Mudou a altura disponível: redesenha só se a quantidade de tarefas por dia mudar.
+  new ResizeObserver(() => { if (chipsThatFit() !== st.chips && (st.view === 'month' || st.view === 'closing')) render(); }).observe(els.body);
 
   async function move(dir) {
     if (st.view === 'day') {
@@ -317,5 +385,5 @@ export function createCalendar({ els, getLimit, getPeriod, onPick, onOpenDay, on
   els.showWeekends.addEventListener('change', () => { st.opts.showWeekends = els.showWeekends.checked; saveOpts(st.opts); render(); });
   els.showHolidays.addEventListener('change', () => { st.opts.showHolidays = els.showHolidays.checked; saveOpts(st.opts); render(); });
 
-  return { load, reload: () => load(true), render, entriesOf: (date) => byDay().get(date) ?? [] };
+  return { load, reload: () => load(true), render, autoRefresh, entriesOf: (date) => byDay().get(date) ?? [] };
 }

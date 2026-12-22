@@ -618,7 +618,7 @@ function registerWorklogRoutes(app, { audit, catalog, users }) {
     const to = checkDate(req.query.to, 'Data final');
     const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000 + 1;
     if (days < 1 || days > 62) throw new BadRequest('Período do calendário: de 1 a 62 dias.');
-    return { entries: await ctx.worklogService.myWorklogs(from, to) };
+    return { entries: await ctx.worklogService.calendar(from, to, { reuse: req.query.auto === '1' }) };
   }));
   app.post('/api/worklog/preview', handle((req, ctx) => ctx.worklogService.preview(parsePreview(req.body))));
   app.post('/api/worklog/ai-comments', handle((req, ctx) => {

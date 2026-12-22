@@ -393,6 +393,7 @@ input.comment { width: 100%; min-width: 260px; }
 .over-tag { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--over-bg); color: var(--over); font: 500 11px/16px var(--mono); }
 .legend { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px; line-height: 18px; background: var(--hover); }
 .cal-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.cal-updated { float: right; font-variant-numeric: tabular-nums; }
 .cal-head { font-size: 12px; color: var(--faint); padding: 4px 10px; }
 .cal-day { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-height: 92px; height: auto; padding: 8px 10px; text-align: left; white-space: normal; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 12px; line-height: 16px; overflow: hidden; font-variant-numeric: tabular-nums; }
 .cal-day:hover:not(:disabled) { background: var(--panel); border-color: var(--border-strong); }
@@ -563,6 +564,21 @@ td.hours-cell { min-width: 150px; }
   #painelMain > #kpiPanel { position: sticky; top: 20px; }
   #painelMain .saldo { flex-direction: column; align-items: stretch; }
   #painelMain .ruler { flex-basis: auto; }
+}
+/* Tudo numa tela só: cada painel tem a altura da janela e as semanas dividem o que sobra (mesma
+   condição do calendar.js, que ajusta quantas tarefas aparecem por dia). */
+@media (min-width: 1600px) and (min-height: 640px) {
+  #painelMain { height: 100vh; padding-block: 16px; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  #painelMain > .panel { position: static; overflow: auto; padding-block: 16px; }
+  #calPanel { display: flex; flex-direction: column; }
+  #calPanel > * { flex: none; }
+  #calClosingOpts input.short { width: 64px; }
+  #calPanel > .help { margin: 4px 0; max-width: none; }
+  #calPanel > .actions + .actions { margin-top: 8px; }
+  #calPanel > #calBody { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+  #calBody > * { flex: none; }
+  #calBody > .cal-month { flex: 1 1 0; min-height: 0; padding: 0 3px 3px; grid-template-rows: auto; grid-auto-rows: minmax(0, 1fr); }
+  #calBody .cal-day { min-height: 0; }
 }
 
 /* ---- Responsividade ---- */

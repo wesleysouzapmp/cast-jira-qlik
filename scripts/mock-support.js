@@ -227,6 +227,8 @@ function createMockJira({ me, displayName, issues: list, worklogs, nextIssue = 5
         } else if (jql.startsWith('worklogAuthor')) {
           const [, from, to] = jql.match(/worklogDate >= "([^"]+)" AND worklogDate <= "([^"]+)"/);
           found = [...issues.values()].filter((i) => (worklogs[i.key] ?? []).some((w) => w.started.slice(0, 10) >= from && w.started.slice(0, 10) <= to));
+          // Como no Jira, `updated` muda quando os apontamentos da tarefa mudam.
+          found = found.map((i) => ({ ...i, fields: { ...i.fields, updated: JSON.stringify(worklogs[i.key]) } }));
           if (jql.includes('statusCategory != Done')) found = found.filter((i) => !done(i) && i.fields.customfield_10104);
         }
         return ok({ issues: found, isLast: true });
